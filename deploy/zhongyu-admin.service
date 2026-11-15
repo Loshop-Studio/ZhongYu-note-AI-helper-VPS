@@ -1,0 +1,29 @@
+[Unit]
+Description=ZhongYu AI authenticated administration
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=zhongyu-ai
+Group=zhongyu-ai
+WorkingDirectory=/opt/zhongyu-ai
+Environment=ZY_DATA_DIR=/var/lib/zhongyu-ai
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+EnvironmentFile=/etc/zhongyu-ai-admin.env
+ExecStart=/opt/zhongyu-ai/.venv/bin/python /opt/zhongyu-ai/app/admin_server.py --host 0.0.0.0 --port 8080
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/zhongyu-ai
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

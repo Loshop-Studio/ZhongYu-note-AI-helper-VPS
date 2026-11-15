@@ -1,0 +1,197 @@
+"""WSGI security and live-store management tests; no external services."""
+import io
+import json
+import sqlite3
+import time
+from urllib.parse import urlsplit
+from unittest.mock import patch
+
+from test_vps import Base, note
+from vps.admin import AdminApp
+from vps.settings import atomic_json, load_config, update_config, credentials_lock
+
+
+class AdminTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.rounds = patch('vps.admin.ROUNDS', 1000)
+        self.rounds.start()
+        self.addCleanup(self.rounds.stop)
+        self.app = AdminApp(self.data, 'http://127.0.0.1:8080')
+        self.cookie, self.csrf = '', ''
+        self.password = 'offline-admin-password'
+
+    def call(self, path, body=None, origin=None, csrf=None, host='127.0.0.1:8080'):
+        parts = urlsplit(path)
+        raw = json.dumps(body).encode() if body is not None else b''
+        env = {'REQUEST_METHOD': 'POST' if body is not None else 'GET', 'PATH_INFO': parts.path,
+               'QUERY_STRING': parts.query, 'HTTP_HOST': host, 'REMOTE_ADDR': '127.0.0.1',
+               'HTTP_COOKIE': self.cookie, 'HTTP_ORIGIN': origin or 'http://127.0.0.1:8080',
+               'HTTP_X_CSRF_TOKEN': self.csrf if csrf is None else csrf,
+               'CONTENT_LENGTH': str(len(raw)), 'CONTENT_TYPE': 'application/json', 'wsgi.input': io.BytesIO(raw)}
+        capture = {}
+        def start(status, headers):
+            capture.update(status=int(status.split()[0]), headers=dict(headers))
+        raw = b''.join(self.app(env, start))
+        if 'Set-Cookie' in capture['headers']:
+            self.cookie = capture['headers']['Set-Cookie'].split(';')[0]
+        capture['data'] = json.loads(raw) if capture['headers'].get('Content-Type', '').startswith('application/json') else raw
+        return capture
+
+    def login(self):
+        link = self.app.setup_link()
+        token = link.split('#activate=')[1]
+        result = self.call('/api/auth/activate', {'token': token, 'password': self.password})
+        self.assertEqual(result['status'], 200)
+        self.csrf = result['data']['csrf']
+        return token
+
+    def test_every_data_endpoint_requires_authentication(self):
+        for path in ['/api/status', '/api/history', '/api/history/1', '/api/config', '/api/sessions',
+                     '/api/files', '/api/files/backups/x.sqlite3', '/api/audit']:
+            self.assertEqual(self.call(path)['status'], 401, path)
+        result = self.call('/')
+        self.assertEqual(result['status'], 200)
+        self.assertIn(b'<!doctype html>', result['data'])
+        self.assertEqual(result['headers']['X-Frame-Options'], 'DENY')
+
+    def test_setup_is_one_time_and_password_not_stored_in_plaintext(self):
+        token = self.login()
+        self.assertEqual(self.call('/api/auth/activate', {'token': token, 'password': self.password})['status'], 401)
+        with self.app.auth() as db:
+            self.assertNotEqual(self.app.setting(db, 'password'), self.password)
+            self.assertIsNone(self.app.setting(db, 'setup'))
+        self.assertEqual(self.call('/api/auth/me')['status'], 200)
+
+    def test_origin_csrf_and_host_are_checked_before_mutation(self):
+        self.login()
+        for kwargs in ({'origin': 'https://evil.invalid'}, {'csrf': 'invalid'}):
+            self.assertEqual(self.call('/api/control', {'action': 'pause'}, **kwargs)['status'], 403)
+        self.assertTrue(load_config(self.data)['worker_enabled'])
+        self.assertEqual(self.call('/api/status', host='evil.invalid')['status'], 421)
+
+    def test_session_logout_expiry_and_password_rotation(self):
+        self.login()
+        old_cookie = self.cookie
+        result = self.call('/api/auth/password', {'current_password': self.password, 'password': 'changed-password-123'})
+        self.assertEqual(result['status'], 200)
+        new_cookie = self.cookie
+        self.cookie = old_cookie
+        self.assertEqual(self.call('/api/auth/me')['status'], 401)
+        self.cookie = new_cookie
+        self.csrf = result['data']['csrf']
+        self.assertEqual(self.call('/api/auth/logout', {})['status'], 200)
+        self.assertEqual(self.call('/api/auth/me')['status'], 401)
+        self.assertEqual(self.call('/api/auth/login', {'password': self.password})['status'], 401)
+        self.assertEqual(self.call('/api/auth/login', {'password': 'changed-password-123'})['status'], 200)
+        with self.app.auth() as db:
+            db.execute('UPDATE sessions SET expires=0')
+        self.assertEqual(self.call('/api/auth/me')['status'], 401)
+
+    def test_login_rate_limit_is_persistent(self):
+        self.login()
+        for _ in range(10):
+            self.assertEqual(self.call('/api/auth/login', {'password': 'wrong'})['status'], 401)
+        self.app = AdminApp(self.data, 'http://127.0.0.1:8080')
+        self.assertEqual(self.call('/api/auth/login', {'password': 'wrong'})['status'], 429)
+
+    def test_remote_origin_requires_https_and_secure_cookie(self):
+        with self.assertRaises(ValueError):
+            AdminApp(self.data, 'http://remote.invalid')
+        app = AdminApp(self.data, 'https://admin.example.invalid')
+        self.assertIn('; Secure', app.cookie('test'))
+        self.assertIn('HttpOnly', app.cookie('test'))
+        self.assertIn('SameSite=Strict', app.cookie('test'))
+
+    def test_passwords_and_keys_never_return_in_config(self):
+        self.login()
+        result = self.call('/api/config')
+        serialized = json.dumps(result['data'])
+        self.assertNotIn('not-a-real-password', serialized)
+        self.assertNotIn('offline-test-key-not-a-real-secret', serialized)
+        self.assertTrue(result['data']['credentials']['password_set'])
+
+    def test_config_conflict_validation_and_worker_merge(self):
+        self.login()
+        revision = self.call('/api/config')['data']['revision']
+        self.assertEqual(self.call('/api/config', {'revision': revision, 'changes': {'max_tokens': 2222}})['status'], 200)
+        self.assertEqual(self.call('/api/config', {'revision': revision, 'changes': {'max_tokens': 3333}})['status'], 400)
+        self.worker().update('poll_interval_seconds', 120)
+        self.assertEqual(load_config(self.data)['max_tokens'], 2222)
+        revision = self.call('/api/config')['data']['revision']
+        self.assertEqual(self.call('/api/config', {'revision': revision, 'changes': {'max_tokens': -1}})['status'], 400)
+
+    def test_pause_and_resume_worker_without_losing_pending_jobs(self):
+        self.login()
+        self.channel.notes = [note(1)]
+        self.assertEqual(self.call('/api/control', {'action': 'pause'})['status'], 200)
+        self.worker().cycle()
+        self.provider.answer.assert_not_called()
+        self.assertEqual(self.call('/api/control', {'action': 'resume'})['status'], 200)
+        self.worker().cycle()
+        self.assertEqual(self.provider.answer.call_count, 1)
+
+    def test_sessions_history_filter_rename_switch_and_clear(self):
+        self.login()
+        self.channel.notes = [note(1, '数学题目')]
+        self.worker().cycle()
+        self.assertEqual(self.call('/api/sessions', {'action': 'new', 'title': '英语'})['status'], 200)
+        self.channel.notes.append(note(2, '英语题目', '2'))
+        self.worker().cycle()
+        self.assertEqual(self.call('/api/history?session=2')['data']['total'], 1)
+        self.assertEqual(self.call('/api/history?q=数学')['data']['total'], 1)
+        self.assertEqual(self.call('/api/history/1')['data']['question'], '数学题目')
+        self.call('/api/sessions', {'action': 'rename', 'id': 2, 'title': '英语练习'})
+        self.call('/api/sessions', {'action': 'switch', 'id': 1})
+        self.assertEqual(self.store.active_session()['id'], 1)
+        self.call('/api/sessions', {'action': 'clear', 'id': 1})
+        self.assertEqual(self.store.history('', 8, 12000), [])
+        self.assertEqual(self.call('/api/history')['data']['total'], 2)
+
+    def test_export_and_backup_download_and_path_confinement(self):
+        self.login()
+        self.channel.notes = [note(1)]
+        self.worker().cycle()
+        result = self.call('/api/exports', {'session_id': 1})
+        path = '/api/files/exports/' + result['data']['name'] + '/conversation.json'
+        result = self.call(path)
+        self.assertEqual(result['status'], 200)
+        self.assertIn('attachment', result['headers']['Content-Disposition'])
+        self.assertEqual(result['data']['exchanges'][0]['question'], '问题1')
+        result = self.call('/api/backups', {})
+        name = result['data']['name']
+        downloaded = self.call('/api/files/backups/' + name)
+        self.assertEqual(downloaded['status'], 200)
+        self.assertTrue(downloaded['data'].startswith(b'SQLite format'))
+        for path in ['/api/files/backups/../../deepseek_key.txt', '/api/files/exports/x/zy_credentials.json', '/api/files/backups/../worker.sqlite3']:
+            self.assertEqual(self.call(path)['status'], 404)
+        self.assertEqual(len(self.call('/api/files')['data']['backups']), 1)
+
+    def test_api_endpoint_change_requires_new_key_and_cannot_hijack_account(self):
+        self.login()
+        v = self.call('/api/config')['data']
+        self.assertEqual(self.call('/api/config', {'revision': v['revision'], 'changes': {'deepseek_base_url':'https://other.invalid'}})['status'], 400)
+        self.assertEqual(self.call('/api/credentials', {'revision': v['revision'], 'deepseek_base_url':'https://other.invalid'})['status'], 400)
+        self.assertEqual(self.call('/api/credentials', {'revision': v['revision'], 'userName':'another-account'})['status'], 400)
+        self.assertEqual(self.call('/api/credentials', {'revision': v['revision'], 'deepseek_key':'new-valid-offline-test-key', 'deepseek_base_url':'https://other.invalid'})['status'], 200)
+        self.assertEqual(load_config(self.data)['deepseek_base_url'], 'https://other.invalid')
+        self.assertEqual((self.data / 'deepseek_key.txt').read_text().strip(), 'new-valid-offline-test-key')
+
+    def test_secret_update_waits_for_in_flight_cycle(self):
+        self.login()
+        revision = self.call('/api/config')['data']['revision']
+        with credentials_lock(self.data):
+            response = self.call('/api/credentials', {'revision':revision,'password':'new-password'})
+        self.assertEqual(response['status'], 409)
+        self.assertEqual(self.call('/api/credentials', {'revision':revision,'password':'new-password'})['status'], 200)
+
+    def test_setup_expiry_and_admin_audit_never_contains_secrets(self):
+        token = self.app.setup_link().split('#activate=')[1]
+        with self.app.auth() as db:
+            db.execute("UPDATE settings SET value='0' WHERE key='setup_expires'")
+        self.assertEqual(self.call('/api/auth/activate', {'token':token,'password':self.password})['status'], 401)
+        self.login()
+        self.call('/api/control', {'action':'poll'})
+        audit = self.call('/api/audit')['data']
+        self.assertNotIn(self.password,json.dumps(audit))
+        self.assertNotIn(token,json.dumps(audit))

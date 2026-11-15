@@ -1,0 +1,185 @@
+"""Validated settings and private, atomic configuration writes."""
+import json
+import os
+import contextlib
+import hashlib
+import tempfile
+from pathlib import Path
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+
+DEFAULTS = {
+    "worker_enabled": True,
+    "timezone": "Asia/Shanghai",
+    "control_dir": "",
+    "control_subdir": "AI助手",
+    "work_dir": "0",
+    "create_folder": True,
+    "ignore_existing_on_first_run": True,
+    "poll_interval_seconds": 60,
+    "max_jobs_per_poll": 5,
+    "max_attempts": 3,
+    "max_ai_requests_per_day": 200,
+    "max_tokens": 4000,
+    "thinking": "off",
+    "web_search": True,
+    "model": "deepseek-flash",
+    "deepseek_base_url": "https://api.deepseek.com",
+    "request_timeout_seconds": 120,
+    "history_turns": 8,
+    "history_chars": 12000,
+    "max_images": 3,
+    "font_regular": "",
+    "font_bold": "",
+    "font_symbols": "",
+    "system_prompt": (
+        "你是中育云笔记中的学习助手。准确回答问题，题目给出清晰的解题步骤，"
+        "看不清的图片应说明，不要猜造题目。没有搜索证据时不要声称联网查证。"
+        "用中文，适合小屏阅读，使用简洁段落。数学使用 Unicode 符号和普通文本，"
+        "不要使用 LaTeX、Markdown 表格或代码围栏。你没有电脑控制和命令执行能力。"
+    ),
+}
+
+
+class ConfigError(ValueError):
+    pass
+
+
+def atomic_json(path, data):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, tmp = tempfile.mkstemp(prefix='.' + path.name + '-', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            json.dump(data, stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def config_revision(config):
+    return hashlib.sha256(json.dumps(config, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+@contextlib.contextmanager
+def configuration_lock(data_dir):
+    import fcntl
+    with (Path(data_dir) / 'configuration.lock').open('a+') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+@contextlib.contextmanager
+def credentials_lock(data_dir, exclusive=False, blocking=True):
+    import fcntl
+    with (Path(data_dir) / 'credentials.lock').open('a+') as lock:
+        mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+        fcntl.flock(lock, mode | (0 if blocking else fcntl.LOCK_NB))
+        yield
+
+
+def update_config(data_dir, changes, revision=None):
+    with configuration_lock(data_dir):
+        config = load_config(data_dir)
+        if revision is not None and revision != config_revision(config):
+            raise ConfigError('配置已被其他操作修改，请刷新后再保存')
+        if set(changes) - set(DEFAULTS):
+            raise ConfigError('包含未知配置字段')
+        config.update(changes)
+        validate(config)
+        atomic_json(Path(data_dir) / 'ai_config.json', config)
+        return config
+
+
+def validate_url(value, field):
+    parts = urlsplit(str(value))
+    if parts.scheme not in ("https", "http") or not parts.hostname or parts.username or parts.password:
+        raise ConfigError(field + " 必须是 http(s) 服务地址，不能包含账号密码")
+    if parts.query or parts.fragment:
+        raise ConfigError(field + " 不能包含查询参数或片段")
+
+
+def validate(config):
+    limits = {
+        "poll_interval_seconds": (15, 3600), "max_jobs_per_poll": (1, 20),
+        "max_attempts": (1, 10), "max_ai_requests_per_day": (1, 10000),
+        "max_tokens": (200, 8192), "request_timeout_seconds": (10, 300),
+        "history_turns": (0, 20), "history_chars": (1000, 30000),
+        "max_images": (1, 3),
+    }
+    for key, (low, high) in limits.items():
+        value = config[key]
+        if type(value) is not int or not low <= value <= high:
+            raise ConfigError(f"{key} 必须为 {low}～{high} 的整数")
+    for key in ("create_folder", "ignore_existing_on_first_run", "web_search", "worker_enabled"):
+        if type(config[key]) is not bool:
+            raise ConfigError(key + " 必须为 true 或 false")
+    if config["thinking"] not in ("off", "low", "high", "max"):
+        raise ConfigError("thinking 必须为 off、low、high 或 max")
+    for key in ("control_dir", "work_dir", "control_subdir", "model", "system_prompt",
+                "timezone", "font_regular", "font_bold", "font_symbols"):
+        if not isinstance(config[key], str):
+            raise ConfigError(key + " 必须为字符串")
+        if len(config[key]) > (12000 if key == 'system_prompt' else 2048):
+            raise ConfigError(key + ' 过长')
+    if config["control_dir"].strip() == "0":
+        raise ConfigError("control_dir 不能是根目录 0，请使用专用子文件夹")
+    if not config["control_subdir"].strip() or not config["model"].strip():
+        raise ConfigError("文件夹名和模型名不能为空")
+    validate_url(config["deepseek_base_url"], "deepseek_base_url")
+    try:
+        ZoneInfo(config["timezone"])
+    except (ZoneInfoNotFoundError, ValueError):
+        raise ConfigError("timezone 无效或未安装 tzdata") from None
+    return config
+
+
+def load_config(data_dir):
+    path = Path(data_dir) / "ai_config.json"
+    config = dict(DEFAULTS)
+    if path.exists():
+        try:
+            value = json.loads(path.read_text(encoding="utf-8-sig"))
+            if not isinstance(value, dict):
+                raise ValueError()
+            unknown = set(value) - set(DEFAULTS)
+            if unknown:
+                raise ConfigError("未知配置字段：" + ", ".join(sorted(unknown)))
+            config.update(value)
+        except (json.JSONDecodeError, UnicodeError, ValueError) as exc:
+            if isinstance(exc, ConfigError):
+                raise
+            raise ConfigError("ai_config.json 不是有效的 JSON 对象") from None
+    return validate(config)
+
+
+def load_credentials(data_dir):
+    path = Path(data_dir) / "zy_credentials.json"
+    try:
+        value = json.loads(path.read_text(encoding="utf-8-sig"))
+        if not isinstance(value, dict):
+            raise ValueError()
+    except (OSError, ValueError):
+        raise ConfigError("缺少有效的 zy_credentials.json；请运行 --configure") from None
+    for key in ("userName", "password", "apiBase"):
+        if not isinstance(value.get(key), str) or not value[key].strip() or "你的" in value[key] or "你们" in value[key]:
+            raise ConfigError("云笔记配置未完成：" + key)
+    validate_url(value["apiBase"], "apiBase")
+    return value
+
+
+def load_key(data_dir):
+    value = os.environ.get("DEEPSEEK_API_KEY", "").strip()
+    if not value:
+        try:
+            value = (Path(data_dir) / "deepseek_key.txt").read_text(encoding="utf-8-sig").strip()
+        except OSError:
+            pass
+    if len(value) < 20 or any(c.isspace() for c in value) or value.upper() in ("REPLACE_ME", "PASTE_HERE"):
+        raise ConfigError("缺少 DeepSeek 密钥；请运行 --configure 或设置 DEEPSEEK_API_KEY")
+    return value

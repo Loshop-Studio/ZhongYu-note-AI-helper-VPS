@@ -58,12 +58,16 @@ class ZhongYuError(RuntimeError):
 
 def creds_path() -> str:
     """凭据文件位置：%LOCALAPPDATA%\\ZhongYuToolBox\\zy_credentials.json"""
+    if os.environ.get("ZY_DATA_DIR"):
+        return os.path.join(os.environ["ZY_DATA_DIR"], "zy_credentials.json")
     base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
     return os.path.join(base, "ZhongYuToolBox", "zy_credentials.json")
 
 
 def state_path() -> str:
     """快照文件位置（供增量比对用）。"""
+    if os.environ.get("ZY_DATA_DIR"):
+        return os.path.join(os.environ["ZY_DATA_DIR"], "zy_snapshot.json")
     base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
     return os.path.join(base, "ZhongYuToolBox", "zy_snapshot.json")
 

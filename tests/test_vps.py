@@ -1,0 +1,393 @@
+"""Offline behavioral tests. Never use real accounts or API keys."""
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from unittest.mock import Mock, patch
+import urllib.error
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "app"))
+
+from vps.settings import DEFAULTS, ConfigError, atomic_json, load_config, validate
+from vps.state import Store, instance_lock, AlreadyRunning, job_key
+from vps.provider import DeepSeek, DailyLimit, ProviderError
+from vps.channel import Channel, is_question
+from vps.render import Renderer, LINES_PER_PAGE, RIGHT, LEFT
+from vps.worker import Worker
+
+
+def note(number, title=None, version="1"):
+    return {"fileId": f"n{number}", "fileName": title or f"问题{number}", "type": 12, "updateTime": version}
+
+
+class FakeChannel:
+    def __init__(self):
+        self.notes, self.uploads, self.image_calls = [], [], []
+        self.fail_upload = False
+        self.commit_then_timeout = False
+        self.urls = []
+
+    def resolve(self, config):
+        return "inbox"
+
+    def children(self, folder):
+        assert folder == "inbox"
+        return list(self.notes)
+
+    def images(self, note_id, limit):
+        self.image_calls.append(note_id)
+        return self.urls[:limit]
+
+    def upload(self, path, name, folder):
+        assert Path(path).exists()
+        if self.fail_upload:
+            raise TimeoutError("fake timeout")
+        self.uploads.append((name, Path(path).read_text()))
+        self.notes.append(note("reply" + str(len(self.uploads)), name))
+        if self.commit_then_timeout:
+            raise TimeoutError("response lost after server commit")
+        return {"fileName": name}
+
+
+class FakeRenderer:
+    def __init__(self, config):
+        pass
+
+    def paginate(self, text):
+        return [[part] for part in text.split("<PAGE>")]
+
+    def render(self, lines, path, page=1, total=1):
+        Path(path).write_text(json.dumps({"lines": lines, "page": page, "total": total}, ensure_ascii=False))
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.data = Path(self.temp.name)
+        self.store = Store(self.data / "worker.sqlite3")
+        self.addCleanup(lambda: self.store.close())
+        self.config = dict(DEFAULTS, ignore_existing_on_first_run=False)
+        atomic_json(self.data / "ai_config.json", self.config)
+        atomic_json(self.data / "zy_credentials.json", {
+            "userName": "offline-test", "password": "not-a-real-password", "apiBase": "https://notes.example.invalid"})
+        (self.data / "deepseek_key.txt").write_text("offline-test-key-not-a-real-secret")
+        self.channel = FakeChannel()
+        self.provider = Mock()
+        self.provider.answer.return_value = "这是回答"
+        self.provider.balance.return_value = "余额测试"
+        self.network = patch("socket.socket.connect", side_effect=AssertionError("Network forbidden in offline tests"))
+        self.network.start()
+        self.addCleanup(self.network.stop)
+
+    def worker(self):
+        return Worker(self.data, self.store, threading.Event(),
+                      channel_factory=lambda *_: self.channel,
+                      provider_factory=lambda *_: self.provider, renderer_factory=FakeRenderer)
+
+    def restart(self):
+        self.store.close()
+        self.store = Store(self.data / "worker.sqlite3")
+
+
+class WorkerTests(Base):
+    def test_text_answer_and_no_self_reply(self):
+        self.channel.notes = [note(1)]
+        worker = self.worker()
+        self.assertTrue(worker.cycle())
+        self.assertTrue(worker.cycle())
+        self.assertEqual(self.provider.answer.call_count, 1)
+        self.assertEqual(len(self.channel.uploads), 1)
+        self.assertEqual(self.store.counts(), {"done": 1})
+
+    def test_first_run_ignores_existing_then_accepts_new(self):
+        atomic_json(self.data / "ai_config.json", dict(self.config, ignore_existing_on_first_run=True))
+        self.channel.notes = [note(1)]
+        worker = self.worker()
+        worker.cycle()
+        self.provider.answer.assert_not_called()
+        self.channel.notes.append(note(2))
+        worker.cycle()
+        self.assertEqual(self.store.counts(), {"done": 1, "ignored": 1})
+
+    def test_upload_failure_restarts_without_regenerating(self):
+        self.channel.notes = [note(1)]
+        self.channel.fail_upload = True
+        self.assertFalse(self.worker().cycle())
+        self.assertEqual(self.store.counts(), {"ready": 1})
+        self.assertEqual(list((self.data / "tmp").iterdir()), [])
+        self.restart()
+        self.channel.fail_upload = False
+        self.assertTrue(self.worker().cycle())
+        self.assertEqual(self.provider.answer.call_count, 1)
+        self.assertEqual(self.store.counts(), {"done": 1})
+
+    def test_ambiguous_upload_reconciles_remote_name(self):
+        self.channel.notes = [note(1)]
+        self.channel.commit_then_timeout = True
+        self.assertFalse(self.worker().cycle())
+        self.restart()
+        self.channel.commit_then_timeout = False
+        self.assertTrue(self.worker().cycle())
+        self.assertEqual(len(self.channel.uploads), 1)
+        self.assertEqual(self.provider.answer.call_count, 1)
+
+    def test_multipage_outbox_resumes_after_page_ten(self):
+        self.channel.notes = [note(1)]
+        self.provider.answer.return_value = "<PAGE>".join(f"页面{i}" for i in range(12))
+        self.assertFalse(self.worker().cycle())
+        self.assertEqual(len(self.channel.uploads), 10)
+        self.restart()
+        self.assertTrue(self.worker().cycle())
+        self.assertEqual(len(self.channel.uploads), 12)
+        self.assertEqual(self.provider.answer.call_count, 1)
+        self.assertEqual(self.store.counts(), {"done": 1})
+        self.assertEqual(json.loads(self.channel.uploads[-1][1])["total"], 12)
+
+    def test_images_pass_to_ai(self):
+        self.channel.notes = [note(1)]
+        self.channel.urls = ["https://images.example.invalid/math.png"]
+        self.worker().cycle()
+        self.assertEqual(self.provider.answer.call_args.args[1], self.channel.urls)
+
+    def test_search_is_explicit_and_disable_is_local(self):
+        self.channel.notes = [note(1, "/搜索 天气")]
+        self.worker().cycle()
+        self.assertTrue(self.provider.answer.call_args.kwargs["search"])
+        self.assertEqual(self.provider.answer.call_args.args[0], "天气")
+        self.channel.notes.append(note(2, "/关闭搜索", "2"))
+        self.channel.notes.append(note(3, "/搜索 明天", "3"))
+        self.worker().cycle()
+        self.assertEqual(self.provider.answer.call_count, 1)
+
+    def test_desktop_commands_never_reach_provider(self):
+        self.channel.notes = [note(i, text) for i, text in enumerate(
+            ["/截图", "/重启", "/点按钮", "／关闭workbuddy", "/执行 rm -rf /"], 1)]
+        self.worker().cycle()
+        self.provider.answer.assert_not_called()
+        self.assertEqual(self.channel.image_calls, [])
+
+    def test_frequency_changes_persist_and_reload(self):
+        self.channel.notes = [note(1, "/频率 3")]
+        worker = self.worker()
+        worker.cycle()
+        self.assertEqual(worker.config["poll_interval_seconds"], 180)
+        self.assertEqual(load_config(self.data)["poll_interval_seconds"], 180)
+        self.assertEqual(self.worker().config["poll_interval_seconds"], 180)
+
+    def test_output_limit_still_applies_to_max_thinking(self):
+        self.channel.notes = [note(1, "/思考 最高"), note(2, "/上限 999999", "2")]
+        self.worker().cycle()
+        self.assertEqual(load_config(self.data)["thinking"], "max")
+        self.assertEqual(load_config(self.data)["max_tokens"], 4000)
+
+    def test_transient_failure_backoff_and_bounded_retries(self):
+        self.channel.notes = [note(1)]
+        self.provider.answer.side_effect = ProviderError("network_error")
+        worker = self.worker()
+        for _ in range(3):
+            worker.cycle()
+            with self.store.db:
+                self.store.db.execute("UPDATE jobs SET next_try=0")
+        worker.cycle()
+        self.assertEqual(self.provider.answer.call_count, 3)
+        self.assertEqual(self.store.counts(), {"done": 1})
+
+    def test_crashed_attempts_do_not_retry_forever(self):
+        self.channel.notes = [note(1)]
+        self.store.discover("inbox", self.channel.notes, False)
+        key = job_key("inbox", self.channel.notes[0])
+        for _ in range(3):
+            self.store.start_attempt(key)
+        self.restart()
+        self.worker().cycle()
+        self.provider.answer.assert_not_called()
+        self.assertEqual(self.store.counts(), {"done": 1})
+
+    def test_daily_limit_defers_without_spending_retry_attempt(self):
+        self.channel.notes = [note(1)]
+        self.provider.answer.side_effect = DailyLimit()
+        worker = self.worker()
+        worker.cycle()
+        worker.cycle()
+        self.assertEqual(self.provider.answer.call_count, 1)
+        row = self.store.db.execute("SELECT attempts,error FROM jobs").fetchone()
+        self.assertEqual(tuple(row), (0, "daily_limit"))
+
+    def test_changed_title_is_a_new_request(self):
+        self.channel.notes = [note(1)]
+        self.worker().cycle()
+        self.channel.notes[0]["fileName"] = "改过的问题"
+        self.worker().cycle()
+        self.assertEqual(self.provider.answer.call_count, 2)
+
+    def test_missing_folder_never_falls_back_to_root(self):
+        self.channel.resolve = Mock(side_effect=ValueError("folder missing"))
+        self.channel.children = Mock()
+        with self.assertRaises(ValueError):
+            self.worker().cycle()
+        self.channel.children.assert_not_called()
+        self.provider.answer.assert_not_called()
+
+    def test_history_clear_command(self):
+        self.channel.notes = [note(1)]
+        worker = self.worker()
+        worker.cycle()
+        self.assertTrue(self.store.history(worker.day(), 8, 12000))
+        self.channel.notes.append(note(2, "/清空记忆", "2"))
+        worker.cycle()
+        self.assertEqual(self.store.history(worker.day(), 8, 12000), [])
+
+
+class StateTests(Base):
+    def test_more_than_300_records_survive_restart(self):
+        notes = [note(i) for i in range(1001)]
+        self.store.discover("inbox", notes, True)
+        self.restart()
+        count, _ = self.store.discover("inbox", notes, True)
+        self.assertEqual(count, 0)
+        self.assertEqual(self.store.counts(), {"ignored": 1001})
+        self.assertEqual(self.store.pending("inbox", 20), [])
+
+    def test_budget_is_atomic_and_survives_restart(self):
+        self.assertTrue(self.store.reserve_request("2026-11-15", 2))
+        self.assertTrue(self.store.reserve_request("2026-11-15", 2))
+        self.restart()
+        self.assertFalse(self.store.reserve_request("2026-11-15", 2))
+        self.assertTrue(self.store.reserve_request("2026-11-16", 2))
+
+    def test_history_survives_midnight(self):
+        self.store.discover("inbox", [note(1)], False)
+        job = self.store.pending("inbox", 1)[0]
+        self.store.ready(job, [["hello"]], "2026-11-14", "昨天的回答")
+        self.assertEqual(len(self.store.history("2026-11-14", 8, 12000)), 2)
+        self.assertEqual(len(self.store.history("2026-11-15", 8, 12000)), 2)
+        self.assertEqual(self.store.db.execute("SELECT count(*) FROM exchanges").fetchone()[0], 1)
+
+    def test_account_cannot_accidentally_reuse_another_accounts_state(self):
+        self.store.bind_account({"apiBase": "https://a.invalid", "userName": "a"})
+        with self.assertRaises(ValueError):
+            self.store.bind_account({"apiBase": "https://a.invalid", "userName": "b"})
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux file lock")
+    def test_lock_excludes_second_process_and_releases(self):
+        code = "import sys; from vps.state import instance_lock; from pathlib import Path\nwith instance_lock(Path(sys.argv[1])): print('locked')"
+        env = dict(os.environ, PYTHONPATH=str(ROOT / "app"))
+        with instance_lock(self.data):
+            result = subprocess.run([sys.executable, "-c", code, str(self.data)], env=env, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("AlreadyRunning", result.stderr)
+        result = subprocess.run([sys.executable, "-c", code, str(self.data)], env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
+class ProviderTests(unittest.TestCase):
+    def provider(self, responses):
+        provider = DeepSeek("offline-key", dict(DEFAULTS), lambda: True)
+        provider.request = Mock(side_effect=responses)
+        return provider
+
+    def test_vision_payload_and_no_desktop_tools(self):
+        provider = self.provider([{"choices": [{"message": {"content": "答案"}}]}])
+        provider.answer("题目", ["https://images.invalid/q.png"], [])
+        body = provider.request.call_args.args[1]
+        self.assertEqual(body["messages"][-1]["content"][1]["type"], "image_url")
+        self.assertNotIn("tools", body)
+        self.assertEqual(body["thinking"], {"type": "disabled"})
+
+    def test_search_uses_evidence_and_sources(self):
+        provider = self.provider([{"results": [{"title": "来源", "url": "https://example.invalid", "summary": "资料"}]},
+                                  {"choices": [{"message": {"content": "检索答案"}}], "usage": {"total_tokens": 99}}])
+        answer = provider.answer("问题", [], [], search=True)
+        self.assertIn("https://example.invalid", answer)
+        self.assertEqual(provider.request.call_args_list[0].args[0], "/v1/tools/search")
+        self.assertIn("资料", provider.request.call_args_list[1].args[1]["messages"][-1]["content"])
+
+    def test_empty_answer_is_failure_not_reasoning_leak(self):
+        provider = self.provider([{"choices": [{"message": {"content": "", "reasoning_content": "private thought"}}]}])
+        with self.assertRaises(ProviderError) as error:
+            provider.answer("问题", [], [])
+        self.assertEqual(error.exception.code, "empty_answer")
+
+    def test_http_errors_do_not_leak_response_or_key(self):
+        provider = DeepSeek("secret-test-key", dict(DEFAULTS), lambda: True)
+        provider.opener.open = Mock(side_effect=urllib.error.HTTPError(
+            "https://x.invalid?secret=test", 401, "secret-test-key", {}, io.BytesIO(b"secret-response")))
+        with self.assertRaises(ProviderError) as error:
+            provider.request("/v1/chat/completions", {})
+        self.assertEqual(str(error.exception), "http_401")
+        self.assertTrue(error.exception.permanent)
+
+    def test_budget_exhaustion_makes_no_http_call(self):
+        provider = DeepSeek("test", dict(DEFAULTS), lambda: False)
+        provider.opener.open = Mock()
+        with self.assertRaises(DailyLimit):
+            provider.request("/v1/tools/search", {})
+        provider.opener.open.assert_not_called()
+
+
+class ConfigurationTests(Base):
+    def test_invalid_configuration_fails_closed(self):
+        for change in ({"control_dir": "0"}, {"poll_interval_seconds": 0}, {"max_tokens": True},
+                       {"timezone": "not-a-zone"}, {"deepseek_base_url": "https://user:pass@host"}):
+            with self.subTest(change=change), self.assertRaises(ConfigError):
+                validate(dict(DEFAULTS, **change))
+
+    def test_unknown_fields_are_not_silently_ignored(self):
+        atomic_json(self.data / "ai_config.json", {"poll_intervl_seconds": 60})
+        with self.assertRaises(ConfigError):
+            load_config(self.data)
+
+    def test_folder_and_reply_filters(self):
+        self.assertFalse(is_question(note(1, "AI回复-generated")))
+        self.assertFalse(is_question(dict(note(2), type="0")))
+        self.assertFalse(is_question(dict(note(3), wasDeleted=True)))
+        self.assertTrue(is_question(note(4)))
+
+    def test_resource_filter_and_order(self):
+        channel = Channel.__new__(Channel)
+        channel.cli = Mock()
+        channel.cli.get_resources.return_value = [
+            {"ossImageUrl": "https://images.invalid/screenshot.png"},
+            {"ossImageUrl": "https://images.invalid/a.bin"},
+            {"ossImageUrl": "https://images.invalid/second.png", "pageIndex": 1},
+            {"ossImageUrl": "https://images.invalid/first.jpg", "pageIndex": 0},
+            {"ossImageUrl": "https://images.invalid/first.jpg", "pageIndex": 0},
+            {"ossImageUrl": "file:///etc/passwd.png"},
+        ]
+        self.assertEqual(channel.images("n1", 3), ["https://images.invalid/first.jpg", "https://images.invalid/second.png"])
+
+
+class RenderTests(unittest.TestCase):
+    def test_long_text_is_paginated_without_losing_characters(self):
+        renderer = Renderer(DEFAULTS)
+        text = "长段落：" + "中文 α β ∑ √ ∫ ≤ ≥ x² H₂O。" * 500
+        pages = renderer.paginate(text)
+        self.assertGreater(len(pages), 2)
+        self.assertEqual("".join(line for page in pages for line in page), text)
+        for page in pages:
+            self.assertLessEqual(len(page), LINES_PER_PAGE)
+            for line in page:
+                self.assertLessEqual(sum(renderer.char_width(ch) for ch in line), RIGHT - LEFT + 0.01)
+
+    def test_chinese_page_is_real_png(self):
+        from PIL import Image
+        renderer = Renderer(DEFAULTS)
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "page.png"
+            renderer.render(["中文数学：α β ∑ √ ∫ ≤ ≥ x² H₂O"], path)
+            with Image.open(path) as img:
+                self.assertEqual(img.size, (1920, 2184))
+                self.assertEqual(img.format, "PNG")
+
+
+if __name__ == "__main__":
+    unittest.main()

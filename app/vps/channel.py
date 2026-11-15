@@ -1,0 +1,71 @@
+"""Reuse the upstream ZhongYu protocol, but never scan the root as a task inbox."""
+import json
+from urllib.parse import urlsplit
+
+import zy_client
+import zy_upload
+
+
+REPLY_PREFIXES = ("AI回复", "【电脑】")
+
+
+def is_question(note):
+    return (str(note.get("type")) != "0" and bool(note.get("fileId"))
+            and not note.get("wasDeleted") and not note.get("isDeleted")
+            and not str(note.get("fileName") or "").startswith(REPLY_PREFIXES))
+
+
+class Channel:
+    def __init__(self, credentials):
+        self.cli = zy_client.build_client(credentials)
+
+    def children(self, parent):
+        query = self.cli.enc(f"parentid={parent}&isNoteNode=true")
+        text = self.cli._authed_get(self.cli.api_base + "/CloudNotes/api/Notes/GetByParentId?" + query)
+        value = json.loads(self.cli.dec(json.loads(text)["data"]))
+        notes = value.get("noteList")
+        if not isinstance(notes, list) or any(not isinstance(n, dict) for n in notes):
+            raise ValueError("invalid_note_list")
+        return notes
+
+    def resolve(self, config):
+        folder = config["control_dir"].strip()
+        if folder:
+            if folder == "0":
+                raise ValueError("不允许使用根目录作为提问文件夹")
+            return folder
+        name = config["control_subdir"].strip()
+        found = [n for n in self.children(config["work_dir"]) if str(n.get("type")) == "0"
+                 and str(n.get("fileName", "")).strip() == name
+                 and not n.get("wasDeleted") and not n.get("isDeleted")]
+        if len(found) > 1:
+            raise ValueError("存在重名文件夹，请明确配置 control_dir")
+        if found:
+            folder = str(found[0]["fileId"])
+        elif config["create_folder"]:
+            folder = str(zy_upload.create_folder(self.cli, name, config["work_dir"]))
+        else:
+            raise ValueError("提问文件夹不存在；不会退回根目录")
+        if not folder or folder == "0":
+            raise ValueError("无效的提问文件夹")
+        return folder
+
+    def images(self, note_id, limit):
+        found = []
+        for resource in self.cli.get_resources(note_id):
+            if resource.get("wasDeleted"):
+                continue
+            url = str(resource.get("ossImageUrl") or "").strip()
+            parts = urlsplit(url)
+            if (parts.scheme not in ("http", "https") or not parts.hostname
+                    or parts.username or parts.password or len(url) > 8192):
+                continue
+            name = parts.path.rsplit("/", 1)[-1].lower()
+            if name == "screenshot.png" or not name.endswith((".png", ".jpg", ".jpeg", ".webp", ".gif")):
+                continue
+            found.append((int(resource.get("pageIndex") or 0), int(resource.get("resourceType") or 0), url))
+        return list(dict.fromkeys(url for _, _, url in sorted(found)))[:limit]
+
+    def upload(self, path, name, folder):
+        return zy_upload.upload_note_page(self.cli, str(path), name, parent_id=folder,
+                                          progress=lambda *_: None, keep_source=True)

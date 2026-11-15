@@ -1,0 +1,34 @@
+[Unit]
+Description=ZhongYu cloud notes AI worker
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=zhongyu-ai
+Group=zhongyu-ai
+WorkingDirectory=/opt/zhongyu-ai
+Environment=ZY_DATA_DIR=/var/lib/zhongyu-ai
+Environment=TZ=Asia/Shanghai
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/zhongyu-ai/.venv/bin/python /opt/zhongyu-ai/app/ai_worker.py
+Restart=on-failure
+RestartSec=15
+TimeoutStopSec=45
+UMask=0077
+StateDirectory=zhongyu-ai
+StateDirectoryMode=0700
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/zhongyu-ai
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

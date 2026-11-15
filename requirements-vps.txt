@@ -1,0 +1,4 @@
+# Headless runtime; verified in Linux. No tkinter, pystray, or desktop packages.
+pycryptodome==4.4.0
+pillow==13.0.0
+waitress==3.0.2

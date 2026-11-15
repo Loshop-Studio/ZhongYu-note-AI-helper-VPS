@@ -1,0 +1,268 @@
+"""Polling and durable delivery. All external operations are injectable for offline tests."""
+import datetime as dt
+import json
+import logging
+import os
+from pathlib import Path
+import tempfile
+import time
+from zoneinfo import ZoneInfo
+
+from .channel import Channel, is_question
+from .provider import DeepSeek, ProviderError, DailyLimit
+from .render import Renderer
+from .settings import atomic_json, load_config, load_credentials, load_key, update_config, credentials_lock
+
+
+LOG = logging.getLogger("zhongyu.ai")
+HELP = """中育云笔记 AI 助手
+
+在本文件夹新建笔记，把问题写在标题中；图片题请在笔记中附图。
+正文中的手写文字不作为文本直接读取，请附清晰图片。
+
+/搜索 问题：搜索网页后整理回答，并列出来源
+/新对话 名称：创建并切换会话
+/会话列表：列出会话，后接页码可翻页
+/切换会话 编号：恢复指定会话
+/清空记忆：重置当前会话上下文，保留历史
+/历史 关键词：检索历史；/历史翻页 页码 关键词 可翻页
+/查看历史 编号：查看一轮完整问答
+/导出会话 编号：在服务器生成 Markdown 和 JSON 文件
+/状态：查看轮询间隔、模型、待处理数量
+/余额：查询 DeepSeek 账户余额
+/频率 3：每轮处理完后等待 3 分钟（1～60）
+/上限 4000：设置单次输出 token 上限（200～8192）
+/思考 关、低、标准、最高：调整思考强度
+/开启搜索、/关闭搜索：启停搜索指令
+/帮助：显示本说明
+
+问答历史长期保存，跨天可继续对话。模型只使用当前会话的有限上下文。
+每次最多读取配置数量的图片（默认 3 张），历史原图不自动归档。
+本版本只提供 AI 功能，没有截图、点击或任何系统命令执行功能。"""
+
+
+def apply_timezone(config):
+    os.environ["TZ"] = config["timezone"]
+    if hasattr(time, "tzset"):
+        time.tzset()
+
+
+def error_code(exc):
+    return exc.code if isinstance(exc, ProviderError) else type(exc).__name__
+
+
+class Worker:
+    def __init__(self, data_dir, store, stop, channel_factory=Channel, provider_factory=DeepSeek,
+                 renderer_factory=Renderer):
+        self.data_dir, self.store, self.stop = Path(data_dir), store, stop
+        self.channel_factory, self.provider_factory = channel_factory, provider_factory
+        self.renderer_factory = renderer_factory
+        self.config = load_config(data_dir)
+
+    def day(self):
+        return dt.datetime.now(ZoneInfo(self.config["timezone"])).date().isoformat()
+
+    def until_tomorrow(self):
+        now = dt.datetime.now(ZoneInfo(self.config["timezone"]))
+        tomorrow = dt.datetime.combine(now.date() + dt.timedelta(days=1), dt.time(), tzinfo=now.tzinfo)
+        return max(1, (tomorrow - now).total_seconds())
+
+    def provider(self):
+        return self.provider_factory(load_key(self.data_dir), self.config,
+                                     lambda: self.store.reserve_request(self.day(), self.config["max_ai_requests_per_day"]))
+
+    def update(self, field, value):
+        self.config = update_config(self.data_dir, {field: value})
+
+    def command(self, question, job_id=None):
+        word = question.strip().replace("／", "/", 1)
+        if word in ("帮助", "/帮助", "/help"):
+            return HELP
+        if word == "/清空记忆":
+            return self.store.session_action('clear', job_id=job_id)
+        if word in ("/状态", "/仪表盘"):
+            return (f"AI 助手运行中\n模型：{self.config['model']}\n"
+                    f"轮询间隔：{self.config['poll_interval_seconds']} 秒\n"
+                    f"输出上限：{self.config['max_tokens']} token\n"
+                    f"搜索：{'开启' if self.config['web_search'] else '关闭'}\n"
+                    f"当前会话：{self.store.active_session()['id']} · {self.store.active_session()['title']}\n"
+                    f"任务统计：{json.dumps(self.store.counts(), ensure_ascii=False)}")
+        if word in ("/余额", "/DeepSeek余额"):
+            return self.provider().balance()
+        if word in ("/开启搜索", "/关闭搜索"):
+            enabled = word == "/开启搜索"
+            self.update("web_search", enabled)
+            return "搜索已" + ("开启。" if enabled else "关闭。")
+        fields = word.split(maxsplit=1)
+        if fields[0] in ('/新对话', '/切换会话', '/会话列表', '/历史', '/历史翻页', '/查看历史', '/导出会话'):
+            argument = fields[1].strip() if len(fields) > 1 else ''
+            try:
+                if fields[0] == '/新对话':
+                    return self.store.session_action('new', argument or '新对话', job_id)
+                if fields[0] == '/切换会话':
+                    return self.store.session_action('switch', self.positive_id(argument), job_id)
+                if fields[0] == '/会话列表':
+                    page = self.positive_id(argument or '1')
+                    rows = self.store.sessions(page)
+                    return (f'会话列表 · 第 {page} 页（每页最多 10 条）\n' + '\n'.join(
+                        f"{r['id']} · {r['title']} · {r['turns']} 轮" for r in rows)
+                        + '\n用 /切换会话 编号 继续对话；/会话列表 页码 翻页。') if rows else '本页没有会话。'
+                if fields[0] in ('/历史', '/历史翻页'):
+                    page = 1
+                    if fields[0] == '/历史翻页':
+                        pieces = argument.split(maxsplit=1)
+                        page = self.positive_id(pieces[0] if pieces else '')
+                        argument = pieces[1] if len(pieces) > 1 else ''
+                    if len(argument) > 200:
+                        return '检索关键词最多 200 个字符。'
+                    rows = self.store.search_history(argument, page)
+                    return (f'历史检索 · 第 {page} 页（每页最多 10 条）\n' + '\n\n'.join(
+                        f"记录 {r['id']} · 会话 {r['session_id']} · {r['day']}\n"
+                        f"问：{r['question'][:100]}\n答：{(r['answer'] or '尚未生成')[:180]}" for r in rows)
+                        + '\n\n/查看历史 编号 可查看全文；/历史翻页 页码 关键词 可翻页。') if rows else '本页没有匹配的历史记录。'
+                if fields[0] == '/查看历史':
+                    row = self.store.get_exchange(self.positive_id(argument))
+                    return (f"记录 {row['id']} · 会话 {row['session_id']} · {row['day']}\n"
+                            f"提问：\n{row['question']}\n\n回答：\n{row['answer'] or '尚未生成'}")
+                number = self.positive_id(argument) if argument else self.store.active_session()['id']
+                target = self.store.export_session(number, self.data_dir, job_id)
+                return (f'会话 {number} 已导出为 conversation.md 和 conversation.json。\n'
+                        f'请从服务器文件管理器下载：\n{target}\n云笔记中返回此说明，不自动上传文件。')
+            except ValueError as exc:
+                return str(exc)
+        if fields[0] in ("/频率", "/上限", "/字数"):
+            try:
+                value = int(fields[1])
+            except (ValueError, IndexError):
+                return "请使用 /频率 3 或 /上限 4000。上限的单位是 token。"
+            interval = fields[0] == "/频率"
+            low, high = (1, 60) if interval else (200, 8192)
+            if not low <= value <= high:
+                return f"请输入 {low}～{high} 范围内的整数。"
+            self.update("poll_interval_seconds" if interval else "max_tokens", value * 60 if interval else value)
+            return f"已设置为 {value} {'分钟' if interval else 'token'}。"
+        if fields[0] == "/思考":
+            levels = {"关": "off", "低": "low", "标准": "high", "最高": "max"}
+            if len(fields) != 2 or fields[1] not in levels:
+                return "请使用 /思考 关、低、标准或最高。"
+            self.update("thinking", levels[fields[1]])
+            return f"思考强度已设置为：{fields[1]}。仍受配置的输出上限约束。"
+        if word.startswith("/") and fields[0] != "/搜索":
+            return "不支持此指令。本版本只提供 AI 功能。发送 /帮助 查看可用指令。"
+        return None
+
+    @staticmethod
+    def positive_id(value):
+        try:
+            number = int(value)
+            if not 1 <= number <= 2147483647:
+                raise ValueError()
+            return number
+        except ValueError:
+            raise ValueError('请填写有效的正整数编号或页码。') from None
+
+    def prepare(self, job, channel, renderer):
+        if job["attempts"] >= self.config["max_attempts"]:
+            text = "该问题连续处理失败，已停止自动重试。请检查服务日志后新建笔记重试。"
+            archived = self.store.db.execute('SELECT 1 FROM exchanges WHERE job_id=?', (job['id'],)).fetchone()
+            self.store.ready(job, renderer.paginate(text), self.day() if archived else None, text, success=False)
+            return
+        attempts = self.store.start_attempt(job["id"])
+        try:
+            question = job["question"].strip() or "请解读附图，并给出清晰的解题步骤。"
+            answer = self.command(question, job['id'])
+            remember = answer is None
+            metadata = {}
+            if remember:
+                parts = question.replace("／", "/", 1).split(maxsplit=1)
+                search = parts[0] == "/搜索"
+                if search and (len(parts) < 2 or not self.config["web_search"]):
+                    answer = "搜索已关闭，请发送 /开启搜索。" if not self.config["web_search"] else "用法：/搜索 你的问题"
+                    remember = False
+                else:
+                    query = parts[1] if search else question
+                    job = self.store.begin_exchange(job, self.day(), self.config['model'])
+                    urls = channel.images(job["note_id"], self.config["max_images"])
+                    self.store.exchange_images(job['id'], urls)
+                    history = self.store.history(self.day(), self.config["history_turns"], self.config["history_chars"],
+                                                 job['session_id'], job['context_epoch'], job['id'])
+                    provider = self.provider()
+                    answer = provider.answer(query, urls, history, search=search)
+                    info = getattr(provider, 'last_metadata', {})
+                    metadata = info if isinstance(info, dict) else {}
+            # Commit the generated answer before attempting any upload.
+            self.store.ready(job, renderer.paginate(answer), self.day() if remember else None,
+                             answer if remember else None, metadata=metadata)
+            LOG.info("answer_ready job=%s", job["id"][:12])
+        except DailyLimit:
+            self.store.defer_budget(job["id"], self.until_tomorrow())
+            LOG.warning("daily_budget_exhausted job=%s", job["id"][:12])
+        except Exception as exc:
+            code = error_code(exc)
+            LOG.warning("generation_failed job=%s code=%s attempt=%d", job["id"][:12], code, attempts)
+            if attempts >= self.config["max_attempts"] or (isinstance(exc, ProviderError) and exc.permanent):
+                text = (f"暂时无法完成这个问题（{code}）。\n"
+                        "本条已停止自动重试。请检查账号、模型额度或网络后，新建笔记重试。")
+                archived = self.store.db.execute('SELECT 1 FROM exchanges WHERE job_id=?', (job['id'],)).fetchone()
+                self.store.ready(job, renderer.paginate(text), self.day() if archived else None, text, success=False)
+            else:
+                self.store.retry(job["id"], code, min(3600, 30 * 2 ** attempts))
+
+    def deliver(self, channel, folder, renderer, existing):
+        rows = self.store.outbox(folder)
+        for row in rows:
+            if self.stop.is_set():
+                return False
+            # Reconcile ambiguous uploads: the server may have saved a note before a timeout.
+            if row["name"] in existing:
+                self.store.sent(row["job_id"], row["number"])
+                continue
+            try:
+                scratch = self.data_dir / "tmp"
+                scratch.mkdir(exist_ok=True, mode=0o700)
+                with tempfile.TemporaryDirectory(prefix="render-", dir=scratch) as temp:
+                    path = Path(temp) / "page.png"
+                    renderer.render(json.loads(row["lines"]), path, row["number"], row["total"])
+                    channel.upload(path, row["name"], folder)
+                self.store.sent(row["job_id"], row["number"])
+                existing.add(row["name"])
+                LOG.info("page_sent job=%s page=%d", row["job_id"][:12], row["number"])
+            except Exception as exc:
+                LOG.warning("upload_deferred job=%s code=%s", row["job_id"][:12], error_code(exc))
+                return False
+        return not self.store.outbox(folder, 1)
+
+    def cycle(self):
+        with credentials_lock(self.data_dir):
+            return self._cycle()
+
+    def _cycle(self):
+        self.config = load_config(self.data_dir)
+        apply_timezone(self.config)
+        if not self.config['worker_enabled']:
+            return True
+        credentials = load_credentials(self.data_dir)
+        self.store.bind_account(credentials)
+        renderer = self.renderer_factory(self.config)
+        channel = self.channel_factory(credentials)
+        folder = channel.resolve(self.config)
+        if self.config["control_dir"] != folder:
+            self.update("control_dir", folder)
+        items = channel.children(folder)
+        # Keep snapshots in chronological order where the server provides ISO timestamps.
+        questions = sorted((n for n in items if is_question(n)),
+                           key=lambda n: str(n.get("updateTime") or n.get("createTime") or ""))
+        count, baseline = self.store.discover(folder, questions, self.config["ignore_existing_on_first_run"])
+        if baseline:
+            LOG.info("initial_snapshot folder_ready=true ignored_existing=%d; create a NEW note now", count)
+        self.store.set_meta("last_poll", dt.datetime.now(dt.timezone.utc).isoformat())
+        existing = {str(n.get("fileName")) for n in items if not n.get("wasDeleted") and not n.get("isDeleted")}
+        if not self.deliver(channel, folder, renderer, existing):
+            return False
+        for job in self.store.pending(folder, self.config["max_jobs_per_poll"]):
+            if self.stop.is_set() or not load_config(self.data_dir)['worker_enabled']:
+                break
+            self.prepare(job, channel, renderer)
+            if not self.deliver(channel, folder, renderer, existing):
+                return False
+        return True
