@@ -1,5 +1,6 @@
 """Reuse the upstream ZhongYu protocol, but never scan the root as a task inbox."""
 import json
+import uuid
 from urllib.parse import urlsplit
 
 import zy_client
@@ -37,7 +38,8 @@ class Channel:
         name = config["control_subdir"].strip()
         found = [n for n in self.children(config["work_dir"]) if str(n.get("type")) == "0"
                  and str(n.get("fileName", "")).strip() == name
-                 and not n.get("wasDeleted") and not n.get("isDeleted")]
+                 and not n.get("wasDeleted") and not n.get("isDeleted")
+                 and not n.get("isRecycleBin")]
         if len(found) > 1:
             raise ValueError("存在重名文件夹，请明确配置 control_dir")
         if found:
@@ -66,6 +68,9 @@ class Channel:
             found.append((int(resource.get("pageIndex") or 0), int(resource.get("resourceType") or 0), url))
         return list(dict.fromkeys(url for _, _, url in sorted(found)))[:limit]
 
-    def upload(self, path, name, folder):
-        return zy_upload.upload_note_page(self.cli, str(path), name, parent_id=folder,
-                                          progress=lambda *_: None, keep_source=True)
+    def upload(self, paths, name, folder, created, *, delivery_key=None):
+        file_id = uuid.uuid5(uuid.NAMESPACE_URL, f"zhongyu-ai:{folder}:{delivery_key or name}").hex
+        paths = paths if isinstance(paths, (list, tuple)) else [paths]
+        return zy_upload.upload_note_page(self.cli, paths[0], name, parent_id=folder,
+                                          progress=lambda *_: None, keep_source=True,
+                                          file_id=file_id, page_time=created, editable_pages=paths)

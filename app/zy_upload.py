@@ -27,8 +27,9 @@ import datetime
 import hashlib
 import hmac
 import json
+import io
+import re
 import os
-import random
 import sys
 import urllib.error
 import urllib.request
@@ -181,22 +182,6 @@ def generate_nonce():
     return str(uuid.uuid4())
 
 
-def generate_custom_file_id(prefix="h", length=32):
-    """
-    复刻 generateCustomFileId：`h` + 32 位 **0-9a-z 三十六进制**随机串。
-
-    ⚠️ 这里踩过坑：最初用 `uuid4().hex` 生成，那是**纯十六进制（0-9a-f）**，
-    永远不含 g-z。而官方实现刻意重试到出现 g-z 为止，可见服务端/客户端
-    对 ID 的字符集是有期待的（实测官方 fileId 形如
-    `h08yneq62udrp6ikiopr1dfnlgsqg2h0u`，含 y/n/q/k/o/l/g）。
-    """
-    all_chars = "0123456789abcdefghijklmnopqrstuvwxyz"
-    while True:
-        body = "".join(random.choice(all_chars) for _ in range(length))
-        if any("g" <= c <= "z" for c in body):
-            return prefix + body
-
-
 def md5_upper(s):
     return hashlib.md5(s.encode("utf-8")).hexdigest().upper()
 
@@ -294,7 +279,7 @@ def oss_put(sts, remote_file, data, content_type="application/octet-stream",
     endpoint = (sts.get("endpoint") or
                 "https://%s.oss-cn-hangzhou.aliyuncs.com" % bucket).rstrip("/")
 
-    url = endpoint + "/" + remote_file
+    url = endpoint.replace("http://", "https://", 1) + "/" + remote_file
     date = datetime.datetime.utcnow().strftime("%a, %d %b %Y %H:%M:%S GMT")
 
     string_to_sign = "\n".join([
@@ -360,56 +345,68 @@ def save_resource_list(cli, resource_list):
         data = json.loads(text)
     except Exception:
         raise zy_client.ZhongYuError("保存资源返回非 JSON HTTP %s：%s" % (status, text[:300]))
-    if data.get("code") != 0:
+    if status != 200 or data.get("code") != 0:
         raise zy_client.ZhongYuError("保存资源失败：" + text[:400])
     return data
 
 
-def save_note(cli, user_id, file_id, file_name, oss_root, parent_id="0"):
-    today = datetime.date.today().strftime("%Y%m%d")
-    file_url = "%snote_v2/res/%s/%s/%s/" % (oss_root, user_id, today, file_id)
-    payload = {
-        "fileId": file_id,
-        "fileName": file_name,
-        "parentId": parent_id,
-        "type": "12",
-        "fileUrl": file_url,
-    }
+def _write_index(cli, payload):
     raw = cli.enc(json.dumps(payload, ensure_ascii=False))
     status, text = _post_raw(cli, "/CloudNotes/api/Notes/AddOrUpdate", raw)
     try:
-        data = json.loads(text)
-    except Exception:
-        raise zy_client.ZhongYuError("保存笔记返回非 JSON HTTP %s：%s" % (status, text[:300]))
-    if data.get("code") != 0:
-        raise zy_client.ZhongYuError("保存笔记失败：" + text[:400])
-    return data
+        envelope = json.loads(text)
+    except ValueError as exc:
+        raise zy_client.ZhongYuError("云笔记索引响应无效 HTTP %s" % status) from exc
+    if status != 200 or envelope.get("code") != 0:
+        raise zy_client.ZhongYuError("云笔记索引写入失败 HTTP %s：%s" % (status, text[:300]))
+
+
+def _check_index(notes, expected):
+    matches = [n for n in notes if n.get("fileId") == expected["fileId"]]
+    if len(matches) != 1:
+        raise zy_client.ZhongYuError("无法确认唯一的云笔记索引")
+    note = matches[0]
+    if (note.get("shared") not in (False, 0)
+            or any(note.get(k) for k in ("isRecycleBin", "isDeleted", "wasDeleted"))
+            or str(note.get("type")) != expected["type"]
+            or note.get("fileName") != expected["fileName"]
+            or str(note.get("parentId")) != expected["parentId"]
+            or (note.get("fileUrl") or "") != expected["fileUrl"]):
+        raise zy_client.ZhongYuError("云笔记索引已变化，已停止发布")
+    return note
+
+
+def _publish_note(cli, expected, page_count=None):
+    note = _check_index(cli.get_all_notes(), expected)
+    resources = cli.get_resources(expected["fileId"])
+    if not any(r.get("fileId") == expected["fileId"] and not r.get("wasDeleted")
+               and str(r.get("resourceType")) == "2" and r.get("ossImageUrl")
+               for r in resources):
+        raise zy_client.ZhongYuError("云笔记缺少已登记的页面预览")
+    if page_count is not None:
+        for typ in (0, 2):
+            indices = {int(r["pageIndex"]) for r in resources
+                       if r.get("fileId") == expected["fileId"] and not r.get("wasDeleted")
+                       and str(r.get("resourceType")) == str(typ) and r.get("ossImageUrl")}
+            if not set(range(page_count)).issubset(indices):
+                raise zy_client.ZhongYuError("云笔记缺少已登记的正文页或预览页")
+    if str(note.get("version")) == "0":
+        # Re-read immediately before replaying the five original fields.
+        note = _check_index(cli.get_all_notes(), expected)
+        if str(note.get("version")) == "0":
+            _write_index(cli, expected)
+            note = _check_index(cli.get_all_notes(), expected)
+    version = str(note.get("version"))
+    if not version.isdecimal() or int(version) < 1:
+        raise zy_client.ZhongYuError("尚未确认可同步的云笔记版本")
 
 
 def create_folder(cli, name, parent_id="0"):
-    """在 parent 下新建一个文件夹（type=0），返回新文件夹的 fileId。
-
-    ⚠️ 这是**写操作**：成功会在用户账号里真的建出一个文件夹。
-       只在「按名字找不到目标文件夹」时由 control_bot 调用；
-       失败就直接把异常抛给上层（上层的处理是跳过本轮，不会乱读别的目录）。
-    """
-    fid = str(uuid.uuid4())
-    payload = {
-        "fileId": fid,
-        "fileName": name,
-        "parentId": str(parent_id or "0"),
-        "type": "0",
-    }
-    raw = cli.enc(json.dumps(payload, ensure_ascii=False))
-    status, text = _post_raw(cli, "/CloudNotes/api/Notes/AddOrUpdate", raw)
-    try:
-        data = json.loads(text)
-    except Exception:
-        raise zy_client.ZhongYuError(
-            "建文件夹返回非 JSON HTTP %s：%s" % (status, text[:300]))
-    if data.get("code") != 0:
-        raise zy_client.ZhongYuError("建文件夹失败：" + text[:400])
-    return fid
+    payload = {"fileId": uuid.uuid4().hex, "fileName": name, "fileUrl": "",
+               "parentId": str(parent_id or "0"), "type": "0"}
+    _write_index(cli, payload)
+    _check_index(cli.get_all_notes(), payload)
+    return payload["fileId"]
 
 
 def rename_note(cli, file_id, new_name):
@@ -462,8 +459,32 @@ def load_templates():
     return out
 
 
+def editable_page(templates, path):
+    """Match the toolbox bitmap bounds and update both links in the editor's SHA-256 chain."""
+    from PIL import Image, ImageOps
+    with Image.open(path) as source:
+        canvas = ImageOps.pad(source.convert("RGB"), (2880, 1800), color="white")
+    body, preview = io.BytesIO(), io.BytesIO()
+    canvas.save(body, "WEBP", lossless=True, method=3)
+    canvas.save(preview, "PNG")
+    image = body.getvalue()
+    descriptor = next(k for k in templates if k.endswith("_file.bin"))
+    router = TEMPLATE_UUID + "/router.bin"
+    original = templates[descriptor]
+    hashes = re.findall(rb"[0-9a-f]{64}", original)
+    original_digest = hashlib.sha256(original).hexdigest().encode()
+    if len(hashes) != 1 or templates[router].count(original_digest) != 1:
+        raise zy_client.ZhongYuError("无法核对编辑模板中的图片摘要")
+    updated = original.replace(hashes[0], hashlib.sha256(image).hexdigest().encode())
+    page = dict(templates)
+    page[descriptor] = updated
+    page[router] = templates[router].replace(original_digest, hashlib.sha256(updated).hexdigest().encode())
+    page[SCREENSHOT_REL] = preview.getvalue()
+    return page, image, "image/webp"
+
+
 def upload_note_page(cli, image_path, note_name, parent_id="0", progress=print,
-                     body_image_path=None, keep_source=False):
+                     body_image_path=None, keep_source=False, file_id=None, page_time=None, editable_pages=None):
     """
     把一张页面图作为一本新笔记上传。
 
@@ -476,17 +497,22 @@ def upload_note_page(cli, image_path, note_name, parent_id="0", progress=print,
     if not user_id:
         raise zy_client.ZhongYuError("拿不到 userId（JWT 里没有 sub）")
 
-    today = datetime.date.today().strftime("%Y%m%d")
-    custom_file_id = generate_custom_file_id()
-    stamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
-    with open(image_path, "rb") as f:
-        page_shot = f.read()
-    if body_image_path and os.path.exists(body_image_path):
-        with open(body_image_path, "rb") as f:
-            body_bytes = f.read()
-    else:
-        body_bytes = page_shot
+    now = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8)))
+    today = now.strftime("%Y%m%d")
+    stamp = now.strftime("%Y-%m-%d %H:%M:%S")
+    custom_file_id = file_id or uuid.uuid4().hex
+    payload = {"fileId": custom_file_id, "fileName": note_name,
+               "parentId": str(parent_id), "type": "12"}
+    if file_id:
+        # A queued page has a stable ID across process restarts and lost responses.
+        matches = [n for n in cli.get_all_notes() if n.get("fileId") == file_id]
+        if matches:
+            url = matches[0].get("fileUrl") or ""
+            if not url.endswith("/%s/" % file_id):
+                raise zy_client.ZhongYuError("待发笔记的资源目录不匹配")
+            payload["fileUrl"] = url
+            _publish_note(cli, payload, len(editable_pages) if editable_pages else None)
+            return dict(payload, uploadedObjects=0, recycledLocal=[])
 
     progress("1/5 换 STS 凭证 …")
     sts, nonce = generate_sts_token(cli, user_id, "note_v2", nonce=custom_file_id)
@@ -495,97 +521,48 @@ def upload_note_page(cli, image_path, note_name, parent_id="0", progress=print,
 
     bucket = sts["bucket"]
     region = sts.get("region") or "oss-cn-hangzhou"
-    # 用服务端返回的 endpoint **原样**拼接。
-    # 实测官方笔记里存的是 `http://...`，别自作主张升级成 https ——
-    # 客户端拿 fileUrl / ossImageUrl 去取图，scheme 保持一致最稳。
-    oss_root = (sts.get("endpoint")
-                or "https://%s.%s.aliyuncs.com" % (bucket, region)).rstrip("/") + "/"
+    endpoint = sts.get("endpoint") or "https://%s.%s.aliyuncs.com" % (bucket, region)
+    oss_root = endpoint.replace("https://", "http://", 1).rstrip("/") + "/"
+    payload["fileUrl"] = "%snote_v2/res/%s/%s/%s/" % (oss_root, user_id, today, custom_file_id)
 
     progress("2/5 上传模板文件 …")
     templates = load_templates()
-    page_hash = str(int(datetime.datetime.now().timestamp() * 1000))
-
-    # ⭐⭐ 关键一步：把「页面总览图」screenshot.png 换成**我方渲染好的整页图**，
-    # 而不是模板自带的灰色占位图。
-    #
-    # 实测官方正常笔记的 screenshot.png 就是 App 渲染出的整页画面：
-    #   · 尺寸 **1920 × 2184**（与我们的回复图完全一致！）
-    #   · 格式 **PNG**
-    # 而模板里那张写着"同步的PDF笔记需要打开每一页以生成缩略图"——它是**占位图**，
-    # 用户上传后必须逐页打开、由 App 渲染替换，期间看到的就是那张灰底提示图。
-    #
-    # 我们本来就已经把整页渲染好了，直接放进去即可：打开即见内容，无需等待。
-    templates[SCREENSHOT_REL] = page_shot
-
-    uploaded = 0
-    for rel, blob in templates.items():
-        remote = "note_v2/res/%s/%s/%s/%s/%s" % (user_id, today, custom_file_id,
-                                                 page_hash, rel)
-        oss_put(sts, remote, blob)
-        uploaded += 1
-
-    progress("3/5 上传页面图 …")
-    # 正文图（页内图片素材）。默认与总览图同一张；
-    # 若单独给了 --body-image（通常是 JPEG），则用它 —— 实测官方这个位置
-    # 放的是 JPEG 内容配 .webp 文件名。
-    img_bytes = body_bytes
-    # 固定文件名（见 IMG_FILENAME 的说明）：不能改成随机 UUID，
-    # 否则模板 `file.bin` 里硬编码的引用对不上，App 会找不到正文图。
-    img_filename = IMG_FILENAME
-    img_md5 = hashlib.md5(img_bytes).hexdigest().upper()
-    img_remote = "note_v2/res/%s/%s/%s/%s/%s" % (user_id, today, custom_file_id,
-                                                 page_hash, img_filename)
-    ctype = "image/jpeg" if img_bytes[:2] == b"\xff\xd8" else "image/png"
-    oss_put(sts, img_remote, img_bytes, content_type=ctype)
-    uploaded += 1
-
-    # ⚠️ **不上传 page_mdb**（画布数据库）——App 首次打开该页会自己生成。
-    # 提前塞一个「借来的」会和内容对不上、把笔记搞成空白（2026-10-01 实测）。
-    base_key = "note_v2/res/%s/%s/%s/%s" % (user_id, today, custom_file_id, page_hash)
-
-    progress("4/5 写资源清单 …")
-    page_base = ("/storage/emulated/0/Android/data/com.friday.cloudsnote/userNote/"
-                 "%s/note/%s/%s" % (user_id, custom_file_id, page_hash))
-    base_oss = "%snote_v2/res/%s/%s/%s/%s" % (oss_root, user_id, today,
-                                              custom_file_id, page_hash)
+    first_hash = int((page_time if page_time is not None else now.timestamp()) * 1000)
     resource_list = []
-    for rel, md5v, rtype in TEMPLATE_RESOURCES:
-        blob = templates[rel]
-        resource_list.append({
-            "id": "%s/%s" % (page_base, rel),
-            "fileId": custom_file_id,
-            "pageName": page_base,
-            "pageIndex": 0,
-            # 用**实际内容的 md5**，而不是 pdfNote.ts 里那份硬编码表
-            # （实测其中 3 条的硬编码值与本地文件并不一致；服务端反正也会重算，
-            #  但传真值更不容易让客户端误判"文件损坏"）
-            "md5": hashlib.md5(blob).hexdigest().upper(),
-            "resourceType": rtype,
-            "ossImageUrl": "%s/%s" % (base_oss, rel),
-            "createTimeStamp": stamp,
-            "updateTimeStamp": stamp,
-            "toBeUploaded": False,
-            "wasDeleted": False,
-        })
-    resource_list.append({
-        "id": "%s/res/image/%s" % (page_base, img_filename),
-        "fileId": custom_file_id,
-        "pageName": page_base,
-        "pageIndex": 0,
-        "md5": img_md5,
-        "resourceType": 0,
-        "ossImageUrl": "%s/%s/%s" % ("%snote_v2/res/%s/%s/%s" % (
-            oss_root, user_id, today, custom_file_id), page_hash, img_filename),
-        "createTimeStamp": stamp,
-        "updateTimeStamp": stamp,
-        "toBeUploaded": False,
-        "wasDeleted": False,
-    })
-    # 共 9 条 = 8 模板 + 1 正文图。**不含 page_mdb**（App 打开时会自己补）。
+    paths = editable_pages or [image_path]
+    for index, path in enumerate(paths):
+        if editable_pages:
+            page, image, content_type = editable_page(templates, path)
+        else:
+            page = dict(templates)
+            with open(path, "rb") as stream:
+                page[SCREENSHOT_REL] = stream.read()
+            image = page[SCREENSHOT_REL]
+            if body_image_path and os.path.exists(body_image_path):
+                with open(body_image_path, "rb") as stream:
+                    image = stream.read()
+            content_type = "image/jpeg" if image.startswith(b"\xff\xd8") else "image/png"
+        page_hash = str(first_hash + index)
+        prefix = f"note_v2/res/{user_id}/{today}/{custom_file_id}/{page_hash}/"
+        page_base = ("/storage/emulated/0/Android/data/com.friday.cloudsnote/userNote/"
+                     f"{user_id}/note/{custom_file_id}/{page_hash}")
+        entries = [(rel, rel, typ, page[rel], "application/octet-stream") for rel, _, typ in TEMPLATE_RESOURCES]
+        entries.append(("res/image/" + IMG_FILENAME, IMG_FILENAME, 0, image, content_type))
+        for local, remote, typ, blob, mime in entries:
+            oss_put(sts, prefix + remote, blob, content_type=mime)
+            resource_list.append({
+                "id": f"{page_base}/{local}", "fileId": custom_file_id, "pageName": page_base,
+                "pageIndex": index, "md5": hashlib.md5(blob).hexdigest().upper(),
+                "resourceType": typ, "ossImageUrl": oss_root + prefix + remote,
+                "createTimeStamp": stamp, "updateTimeStamp": stamp,
+                "toBeUploaded": False, "wasDeleted": False,
+            })
+    progress("4/5 写资源清单 …")
     save_resource_list(cli, resource_list)
 
     progress("5/5 建笔记 …")
-    save_note(cli, user_id, custom_file_id, note_name, oss_root, parent_id)
+    _write_index(cli, payload)
+    _publish_note(cli, payload, len(editable_pages) if editable_pages else None)
 
     # 本地渲染图用完自动进回收站（只处理 `_out/` 下的，见文件上方说明）
     recycled = []
@@ -599,10 +576,10 @@ def upload_note_page(cli, image_path, note_name, parent_id="0", progress=print,
     return {
         "fileId": custom_file_id,
         "fileName": note_name,
-        "fileUrl": "%snote_v2/res/%s/%s/%s/" % (oss_root, user_id, today, custom_file_id),
-        "uploadedObjects": uploaded,
-        "pageImage": "%s/%s" % (base_oss, img_filename),
-        "screenshot": "%s/%s" % (base_oss, SCREENSHOT_REL),
+        "fileUrl": payload["fileUrl"],
+        "uploadedObjects": len(resource_list),
+        "pageImage": payload["fileUrl"] + f"{first_hash}/{IMG_FILENAME}",
+        "screenshot": payload["fileUrl"] + f"{first_hash}/{SCREENSHOT_REL}",
         "recycledLocal": recycled,
     }
 

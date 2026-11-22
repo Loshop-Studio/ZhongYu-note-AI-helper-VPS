@@ -276,7 +276,10 @@ class ZhongYuClient:
         if raw is None:
             raise ZhongYuError("GetAll 未返回 data：" + text[:200])
         inner = json.loads(self.dec(raw))
-        return inner.get("noteList", []) or []
+        notes = inner.get("noteList")
+        if not isinstance(notes, list) or any(not isinstance(n, dict) for n in notes):
+            raise ZhongYuError("GetAll 未返回有效的 noteList")
+        return notes
 
     def get_resources(self, file_id: str):
         """

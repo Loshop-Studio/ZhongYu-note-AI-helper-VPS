@@ -4,9 +4,9 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 
-WIDTH, HEIGHT = 1920, 2184
-LEFT, TOP, RIGHT, BOTTOM = 120, 245, 1800, 2015
-FONT_SIZE, LINE_HEIGHT = 46, 68
+WIDTH, HEIGHT = 2880, 1800
+LEFT, TOP, RIGHT, BOTTOM = 150, 220, WIDTH - 150, HEIGHT - 160
+FONT_SIZE, LINE_HEIGHT = 64, 90
 LINES_PER_PAGE = (BOTTOM - TOP) // LINE_HEIGHT
 
 
@@ -80,7 +80,7 @@ class Renderer:
                 for ch in line:
                     draw.text((x, y), ch, font=self.font_for(ch), fill="#262a30")
                     x += self.char_width(ch)
-            draw.line((LEFT, 2050, RIGHT, 2050), fill="#dee4ea", width=2)
-            draw.text((LEFT, 2080), "云笔记 AI 助手", font=self.footer, fill="#78808a")
-            draw.text((RIGHT, 2080), f"{page} / {total}", anchor="ra", font=self.footer, fill="#78808a")
+            draw.line((LEFT, HEIGHT - 125, RIGHT, HEIGHT - 125), fill="#dee4ea", width=2)
+            draw.text((LEFT, HEIGHT - 100), "云笔记 AI 助手", font=self.footer, fill="#78808a")
+            draw.text((RIGHT, HEIGHT - 100), f"{page} / {total}", anchor="ra", font=self.footer, fill="#78808a")
             img.save(path, "PNG")

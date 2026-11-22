@@ -120,16 +120,16 @@ class Store(Archive):
             status = self.db.execute('SELECT status FROM jobs WHERE id=?', (job['id'],)).fetchone()
             if status and status[0] in ('ready', 'done'):
                 return
-            for i, lines in enumerate(pages, 1):
-                name = f"AI回复-{job['id'][:20]}-{i:03d}共{len(pages):03d}页"
-                self.db.execute("INSERT INTO pages VALUES (?,?,?,?,0)",
-                                (job["id"], i, name, json.dumps(lines, ensure_ascii=False)))
+            question = " ".join(job["question"].split()) or "图片提问"
+            self.db.execute("INSERT INTO pages VALUES (?,?,?,?,0)",
+                            (job["id"], 1, f"AI回复-{question}",
+                             json.dumps({"pages": pages}, ensure_ascii=False)))
             self.db.execute("UPDATE jobs SET status='ready',error=NULL WHERE id=?", (job["id"],))
             if day and answer is not None:
                 self.archive_answer(job, day, answer, success, metadata)
 
     def outbox(self, folder, limit=10):
-        return self.db.execute("""SELECT pages.*,
+        return self.db.execute("""SELECT pages.*, jobs.created,
             (SELECT count(*) FROM pages p WHERE p.job_id=pages.job_id) AS total
             FROM pages JOIN jobs ON jobs.id=pages.job_id
             WHERE jobs.folder=? AND pages.sent=0 ORDER BY jobs.created,pages.number LIMIT ?""",

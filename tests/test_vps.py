@@ -1,4 +1,5 @@
 """Offline behavioral tests. Never use real accounts or API keys."""
+import hashlib
 import contextlib
 import io
 import json
@@ -22,6 +23,7 @@ from vps.provider import DeepSeek, DailyLimit, ProviderError
 from vps.channel import Channel, is_question
 from vps.render import Renderer, LINES_PER_PAGE, RIGHT, LEFT
 from vps.worker import Worker
+import zy_upload
 
 
 def note(number, title=None, version="1"):
@@ -31,6 +33,7 @@ def note(number, title=None, version="1"):
 class FakeChannel:
     def __init__(self):
         self.notes, self.uploads, self.image_calls = [], [], []
+        self.delivered = set()
         self.fail_upload = False
         self.commit_then_timeout = False
         self.urls = []
@@ -46,11 +49,14 @@ class FakeChannel:
         self.image_calls.append(note_id)
         return self.urls[:limit]
 
-    def upload(self, path, name, folder):
-        assert Path(path).exists()
+    def upload(self, paths, name, folder, created, *, delivery_key):
+        assert all(Path(p).exists() for p in paths)
         if self.fail_upload:
             raise TimeoutError("fake timeout")
-        self.uploads.append((name, Path(path).read_text()))
+        if delivery_key in self.delivered:
+            return {"fileName": name}
+        self.delivered.add(delivery_key)
+        self.uploads.append((name, "\n".join(Path(p).read_text() for p in paths)))
         self.notes.append(note("reply" + str(len(self.uploads)), name))
         if self.commit_then_timeout:
             raise TimeoutError("response lost after server commit")
@@ -108,6 +114,11 @@ class WorkerTests(Base):
         self.assertEqual(len(self.channel.uploads), 1)
         self.assertEqual(self.store.counts(), {"done": 1})
 
+    def test_matching_question_titles_are_delivered_separately(self):
+        self.channel.notes = [note(1, "二次函数"), note(2, "二次函数")]
+        self.assertTrue(self.worker().cycle())
+        self.assertEqual([name for name, _ in self.channel.uploads], ["AI回复-二次函数"] * 2)
+
     def test_first_run_ignores_existing_then_accepts_new(self):
         atomic_json(self.data / "ai_config.json", dict(self.config, ignore_existing_on_first_run=True))
         self.channel.notes = [note(1)]
@@ -140,17 +151,20 @@ class WorkerTests(Base):
         self.assertEqual(len(self.channel.uploads), 1)
         self.assertEqual(self.provider.answer.call_count, 1)
 
-    def test_multipage_outbox_resumes_after_page_ten(self):
+    def test_long_answer_in_one_book_survives_lost_response(self):
         self.channel.notes = [note(1)]
         self.provider.answer.return_value = "<PAGE>".join(f"页面{i}" for i in range(12))
+        self.channel.commit_then_timeout = True
         self.assertFalse(self.worker().cycle())
-        self.assertEqual(len(self.channel.uploads), 10)
         self.restart()
+        self.channel.commit_then_timeout = False
         self.assertTrue(self.worker().cycle())
-        self.assertEqual(len(self.channel.uploads), 12)
+        self.assertEqual(len(self.channel.uploads), 1)
+        name, content = self.channel.uploads[0]
+        self.assertEqual(name, "AI回复-问题1")
+        self.assertEqual([json.loads(line)["page"] for line in content.splitlines()], list(range(1, 13)))
         self.assertEqual(self.provider.answer.call_count, 1)
         self.assertEqual(self.store.counts(), {"done": 1})
-        self.assertEqual(json.loads(self.channel.uploads[-1][1])["total"], 12)
 
     def test_images_pass_to_ai(self):
         self.channel.notes = [note(1)]
@@ -366,6 +380,118 @@ class ConfigurationTests(Base):
         self.assertEqual(channel.images("n1", 3), ["https://images.invalid/first.jpg", "https://images.invalid/second.png"])
 
 
+class TabletWriteTests(unittest.TestCase):
+    def setUp(self):
+        self.cli = Mock()
+        self.notes = {}
+        self.writes = []
+        self.cli.get_all_notes.side_effect = lambda: [dict(n) for n in self.notes.values()]
+        self.cli.enc.side_effect = lambda raw: raw
+        self.post = patch.object(zy_upload, "_post_raw", side_effect=self.register).start()
+        self.addCleanup(patch.stopall)
+
+    def register(self, cli, path, raw):
+        payload = json.loads(raw)
+        if path.endswith("Resources/AddOrUpdate"):
+            self.cli.get_resources.return_value = payload
+        else:
+            self.writes.append(payload)
+            fid = payload["fileId"]
+            version = self.notes.get(fid, {}).get("version", -1) + 1
+            self.notes[fid] = dict(payload, shared=False, version=version)
+        return 200, '{"code":0}'
+
+    def test_new_folder_and_page_match_tablet_format(self):
+        folder = zy_upload.create_folder(self.cli, "AI助手")
+        self.assertRegex(folder, r"^[0-9a-f]{32}$")
+        self.assertEqual(self.writes[0], dict(fileId=folder, type="0", fileName="AI助手",
+                                              fileUrl="", parentId="0"))
+        sts = {"bucket": "test", "endpoint": "https://test.invalid"}
+        page = Path(zy_upload.TEMPLATE_BASE) / zy_upload.SCREENSHOT_REL
+        with patch.object(zy_upload, "get_user_id", return_value="42"), patch.object(
+                zy_upload, "generate_sts_token", return_value=(sts, None)) as token, patch.object(
+                zy_upload, "oss_put") as put:
+            result = zy_upload.upload_note_page(self.cli, page, "测试", folder, keep_source=True,
+                                                progress=lambda _: None)
+            fid = result["fileId"]
+            self.assertRegex(fid, r"^[0-9a-f]{32}$")
+            self.assertEqual(token.call_args.kwargs["nonce"], fid)
+            self.assertEqual(put.call_count, 9)
+            keys = {c.args[1] for c in put.call_args_list}
+            resources = self.cli.get_resources.return_value
+            self.assertEqual({r["ossImageUrl"] for r in resources},
+                             {"http://test.invalid/" + key for key in keys})
+            self.assertTrue(all(r["fileId"] == fid for r in resources))
+            self.assertEqual(self.writes[1:], [self.writes[1]] * 2)
+            self.assertEqual(self.notes[fid]["parentId"], folder)
+            self.assertEqual(self.notes[fid]["version"], 1)
+            self.assertTrue(all(key.startswith(result["fileUrl"].split(".invalid/")[1])
+                                for key in keys))
+            # Lost delivery acknowledgement: recover the same ID without another PUT or POST.
+            zy_upload.upload_note_page(self.cli, page, "测试", folder, file_id=fid)
+            self.assertEqual((put.call_count, self.post.call_count), (9, 4))
+            # A retry can also encounter the initial version 0 after a timeout.
+            self.notes[fid]["version"] = 0
+            zy_upload.upload_note_page(self.cli, page, "测试", folder, file_id=fid)
+            self.assertEqual((put.call_count, self.post.call_count), (9, 5))
+            self.assertEqual(self.notes[fid]["version"], 1)
+
+    def test_success_response_without_version_advance_does_not_complete(self):
+        expected = dict(fileId="b" * 32, type="12", fileName="答复", fileUrl="url", parentId="p")
+        self.notes[expected["fileId"]] = dict(expected, version=0, shared=False)
+        self.cli.get_resources.return_value = [
+            dict(fileId=expected["fileId"], resourceType=2, ossImageUrl="preview")]
+        self.post.side_effect = None
+        self.post.return_value = (200, '{"code":0}')
+        with self.assertRaises(zy_upload.zy_client.ZhongYuError):
+            zy_upload._publish_note(self.cli, expected)
+        self.post.assert_called_once()
+
+    def test_editable_book_embeds_whole_pages_and_valid_hash_chain(self):
+        from PIL import Image
+        sts = {"bucket": "test", "endpoint": "https://test.invalid"}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+                zy_upload, "get_user_id", return_value="42"), patch.object(
+                zy_upload, "generate_sts_token", return_value=(sts, None)), patch.object(
+                zy_upload, "oss_put") as put:
+            paths = []
+            for color in ("red", "blue"):
+                path = Path(tmp) / (color + ".png")
+                with Image.new("RGB", (2880, 1800), "white") as source:
+                    for point in ((0, 0), (2879, 0), (0, 1799), (2879, 1799)):
+                        source.putpixel(point, (255, 0, 0) if color == "red" else (0, 0, 255))
+                    source.save(path)
+                paths.append(path)
+            result = zy_upload.upload_note_page(self.cli, paths[0], "AI回复-测试", "folder",
+                                                editable_pages=paths, keep_source=True, progress=lambda _: None)
+            blobs = {call.args[1]: call.args[2] for call in put.call_args_list}
+            rows = self.cli.get_resources.return_value
+            self.assertEqual((result["uploadedObjects"], len(blobs), len(rows)), (18, 18, 18))
+            self.assertEqual(len({r["pageName"] for r in rows}), 2)
+            for i in (0, 1):
+                page = {r["ossImageUrl"].rsplit("/", 1)[1]: blobs[r["ossImageUrl"].split(".invalid/")[1]]
+                        for r in rows if r["pageIndex"] == i}
+                body = page[zy_upload.IMG_FILENAME]
+                descriptor = next(blob for key, blob in page.items() if key.endswith("_file.bin"))
+                self.assertIn(hashlib.sha256(body).hexdigest().encode(), descriptor)
+                self.assertIn(hashlib.sha256(descriptor).hexdigest().encode(), page["router.bin"])
+                with Image.open(io.BytesIO(body)) as image, Image.open(paths[i]) as source:
+                    self.assertEqual((image.format, image.size), ("WEBP", (2880, 1800)))
+                    self.assertEqual(image.convert("RGB").tobytes(), source.tobytes())
+
+    def test_conflicting_index_cannot_be_republished(self):
+        expected = dict(fileId="a" * 32, type="12", fileName="答复", fileUrl="url", parentId="p")
+        self.cli.get_resources.return_value = [
+            dict(fileId=expected["fileId"], resourceType=2, ossImageUrl="preview")]
+        for change in (dict(fileName="已改名"), dict(parentId="moved"), dict(shared=True),
+                       dict(isRecycleBin=1), dict(fileUrl="changed"), dict(version=None)):
+            with self.subTest(change=change):
+                self.notes[expected["fileId"]] = dict(expected, shared=False, version=0) | change
+                with self.assertRaises(zy_upload.zy_client.ZhongYuError):
+                    zy_upload._publish_note(self.cli, expected)
+        self.post.assert_not_called()
+
+
 class RenderTests(unittest.TestCase):
     def test_long_text_is_paginated_without_losing_characters(self):
         renderer = Renderer(DEFAULTS)
@@ -385,7 +511,7 @@ class RenderTests(unittest.TestCase):
             path = Path(temp) / "page.png"
             renderer.render(["中文数学：α β ∑ √ ∫ ≤ ≥ x² H₂O"], path)
             with Image.open(path) as img:
-                self.assertEqual(img.size, (1920, 2184))
+                self.assertEqual(img.size, (2880, 1800))
                 self.assertEqual(img.format, "PNG")
 
 

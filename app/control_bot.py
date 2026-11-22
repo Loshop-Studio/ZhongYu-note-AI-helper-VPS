@@ -610,7 +610,8 @@ def resolve_control_dir(cli, force=False):
         log(_LAST_DIR_ERROR)
         return None
     for it in items:
-        if it.get("type") == 0 and (it.get("fileName") or "").strip() == name:
+        if (str(it.get("type")) == "0" and (it.get("fileName") or "").strip() == name
+                and not any(it.get(k) for k in ("isRecycleBin", "isDeleted", "wasDeleted"))):
             CONTROL_DIR = it.get("fileId")
             _LAST_DIR_ERROR = ""
             _clear_dirfail()

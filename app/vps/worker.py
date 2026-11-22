@@ -208,24 +208,30 @@ class Worker:
             else:
                 self.store.retry(job["id"], code, min(3600, 30 * 2 ** attempts))
 
-    def deliver(self, channel, folder, renderer, existing):
+    def deliver(self, channel, folder, renderer):
         rows = self.store.outbox(folder)
         for row in rows:
             if self.stop.is_set():
                 return False
-            # Reconcile ambiguous uploads: the server may have saved a note before a timeout.
-            if row["name"] in existing:
-                self.store.sent(row["job_id"], row["number"])
-                continue
             try:
                 scratch = self.data_dir / "tmp"
                 scratch.mkdir(exist_ok=True, mode=0o700)
                 with tempfile.TemporaryDirectory(prefix="render-", dir=scratch) as temp:
-                    path = Path(temp) / "page.png"
-                    renderer.render(json.loads(row["lines"]), path, row["number"], row["total"])
-                    channel.upload(path, row["name"], folder)
+                    content = json.loads(row["lines"])
+                    if isinstance(content, dict):
+                        pages = content["pages"]
+                        delivery_key = row["job_id"]
+                    else:
+                        # Older outbox rows each represent a separately published note.
+                        pages = renderer.paginate("\n".join(content))
+                        delivery_key = f"AI回复-{row['job_id'][:20]}-{row['number']:03d}共{row['total']:03d}页"
+                    paths = []
+                    for page, lines in enumerate(pages, 1):
+                        path = Path(temp) / f"{page}.png"
+                        renderer.render(lines, path, page, len(pages))
+                        paths.append(path)
+                    channel.upload(paths, row["name"], folder, row["created"], delivery_key=delivery_key)
                 self.store.sent(row["job_id"], row["number"])
-                existing.add(row["name"])
                 LOG.info("page_sent job=%s page=%d", row["job_id"][:12], row["number"])
             except Exception as exc:
                 LOG.warning("upload_deferred job=%s code=%s", row["job_id"][:12], error_code(exc))
@@ -256,13 +262,12 @@ class Worker:
         if baseline:
             LOG.info("initial_snapshot folder_ready=true ignored_existing=%d; create a NEW note now", count)
         self.store.set_meta("last_poll", dt.datetime.now(dt.timezone.utc).isoformat())
-        existing = {str(n.get("fileName")) for n in items if not n.get("wasDeleted") and not n.get("isDeleted")}
-        if not self.deliver(channel, folder, renderer, existing):
+        if not self.deliver(channel, folder, renderer):
             return False
         for job in self.store.pending(folder, self.config["max_jobs_per_poll"]):
             if self.stop.is_set() or not load_config(self.data_dir)['worker_enabled']:
                 break
             self.prepare(job, channel, renderer)
-            if not self.deliver(channel, folder, renderer, existing):
+            if not self.deliver(channel, folder, renderer):
                 return False
         return True
