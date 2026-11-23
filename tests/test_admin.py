@@ -111,6 +111,31 @@ class AdminTests(Base):
         self.assertNotIn('offline-test-key-not-a-real-secret', serialized)
         self.assertTrue(result['data']['credentials']['password_set'])
 
+    def test_saved_system_prompt_is_sent_on_the_next_question_in_a_batch(self):
+        from vps.provider import DeepSeek
+        self.login()
+        worker = self.worker()
+        worker.provider_factory = lambda key, config, reserve: DeepSeek(key, config, reserve)
+        self.channel.notes = [note(1), note(2)]
+        sent = []
+        def save(prompt):
+            revision = self.call('/api/config')['data']['revision']
+            result = self.call('/api/config', {'revision': revision, 'changes': {'system_prompt': prompt}})
+            self.assertEqual(result['status'], 200)
+        save('请逐步讲解，并以“检查完成”结尾。')
+        def request(provider, path, body):
+            sent.append(body['messages'][0])
+            if len(sent) == 1:
+                save('只用两句话回答，并以“本轮已应用”结尾。')
+            return {'choices': [{'message': {'content': '测试回答'}, 'finish_reason': 'stop'}]}
+        with patch.object(DeepSeek, 'request', autospec=True, side_effect=request):
+            self.assertTrue(worker.cycle())
+        self.assertEqual(sent, [
+            {'role': 'system', 'content': '请逐步讲解，并以“检查完成”结尾。'},
+            {'role': 'system', 'content': '只用两句话回答，并以“本轮已应用”结尾。'}])
+        status = self.call('/api/status')['data']
+        self.assertEqual((status['daily_uses'], status['daily_use_limit']), (2, 6))
+
     def test_config_conflict_validation_and_worker_merge(self):
         self.login()
         revision = self.call('/api/config')['data']['revision']

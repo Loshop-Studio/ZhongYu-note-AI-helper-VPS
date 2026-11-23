@@ -6,6 +6,7 @@ import sqlite3
 import time
 from pathlib import Path
 from .archive import Archive
+from .settings import DAILY_USE_LIMIT
 
 
 class AlreadyRunning(RuntimeError):
@@ -60,6 +61,9 @@ class Store(Archive):
             CREATE TABLE IF NOT EXISTS history (
                 id INTEGER PRIMARY KEY, day TEXT NOT NULL, question TEXT NOT NULL, answer TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS budget (day TEXT PRIMARY KEY, requests INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS daily_uses (
+                day TEXT NOT NULL, job_id TEXT NOT NULL,
+                PRIMARY KEY (day, job_id));
         """)
         self.migrate_archive()
         self.ensure_search_index()
@@ -143,6 +147,38 @@ class Store(Archive):
                 # Keep dedupe records permanently, but do not retain delivered images/text forever.
                 self.db.execute("DELETE FROM pages WHERE job_id=?", (job_id,))
                 self.db.execute("UPDATE jobs SET question='' WHERE id=?", (job_id,))
+
+    def reserve_use(self, day, job_id):
+        # Commands, answers and retries share a persistent allowance per incoming job.
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            admitted = self.db.execute(
+                "SELECT 1 FROM daily_uses WHERE day=? AND job_id=?", (day, job_id)).fetchone()
+            if not admitted:
+                used = self.db.execute("SELECT count(*) FROM daily_uses WHERE day=?", (day,)).fetchone()[0]
+                if used >= DAILY_USE_LIMIT:
+                    self.db.commit()
+                    return False
+                self.db.execute("INSERT INTO daily_uses VALUES (?,?)", (day, job_id))
+            self.db.commit()
+            return True
+        except BaseException:
+            self.db.rollback()
+            raise
+
+    def silence_job(self, job_id):
+        with self.db:
+            self.db.execute("DELETE FROM pages WHERE job_id=?", (job_id,))
+            self.db.execute("UPDATE jobs SET status='ignored', question='', error='daily_use_limit' WHERE id=?",
+                            (job_id,))
+
+    def silence_excess_pending(self, day, folder):
+        with self.db:
+            self.db.execute("""UPDATE jobs SET status='ignored', question='', error='daily_use_limit'
+                WHERE folder=? AND status='pending'
+                AND id NOT IN (SELECT job_id FROM daily_uses WHERE day=?)
+                AND (SELECT count(*) FROM daily_uses WHERE day=?)>=?""",
+                (folder, day, day, DAILY_USE_LIMIT))
 
     def reserve_request(self, day, limit):
         with self.db:

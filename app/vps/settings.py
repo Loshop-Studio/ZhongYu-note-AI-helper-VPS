@@ -9,6 +9,9 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
+DAILY_USE_LIMIT = 6
+
+
 DEFAULTS = {
     "worker_enabled": True,
     "timezone": "Asia/Shanghai",
