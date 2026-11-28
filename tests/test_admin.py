@@ -136,6 +136,43 @@ class AdminTests(Base):
         status = self.call('/api/status')['data']
         self.assertEqual((status['daily_uses'], status['daily_use_limit']), (2, 6))
 
+    def test_custom_daily_limit_updates_worker_and_preserves_usage(self):
+        self.login()
+        worker = self.worker()
+        def set_limit(value):
+            revision = self.call('/api/config')['data']['revision']
+            return self.call('/api/config', {'revision': revision, 'changes': {'daily_use_limit': value}})
+        self.assertEqual(set_limit(2)['status'], 200)
+        self.channel.notes = [note(1), note(2), note(3, "/状态")]
+        worker.cycle()
+        self.assertEqual(len(self.channel.uploads), 2)
+        self.assertEqual(self.store.counts(), {'done': 2, 'ignored': 1})
+        self.assertEqual(set_limit(4)['status'], 200)
+        self.channel.notes.append(note(4))
+        worker.cycle()
+        self.assertEqual(len(self.channel.uploads), 3)
+        self.assertEqual(self.call('/api/status')['data']['daily_use_limit'], 4)
+        self.assertEqual(set_limit(1)['status'], 200)
+        self.channel.notes.append(note(5, "/余额"))
+        worker.cycle()
+        self.assertEqual(len(self.channel.uploads), 3)
+        self.assertEqual(self.store.counts(), {'done': 3, 'ignored': 2})
+        status = self.call('/api/status')['data']
+        self.assertEqual((status['daily_uses'], status['daily_use_limit']), (3, 1))
+        self.provider.balance.assert_not_called()
+
+    def test_daily_limit_validation_and_old_config_default(self):
+        self.login()
+        config = dict(self.config)
+        config.pop('daily_use_limit')
+        atomic_json(self.data / 'ai_config.json', config)
+        self.assertEqual(self.call('/api/config')['data']['config']['daily_use_limit'], 6)
+        for value in (0, -1, 10001, True, 1.5, '10'):
+            revision = self.call('/api/config')['data']['revision']
+            response = self.call('/api/config', {'revision': revision, 'changes': {'daily_use_limit': value}})
+            self.assertEqual(response['status'], 400, value)
+        self.assertEqual(load_config(self.data)['daily_use_limit'], 6)
+
     def test_config_conflict_validation_and_worker_merge(self):
         self.login()
         revision = self.call('/api/config')['data']['revision']

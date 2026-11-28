@@ -6,7 +6,6 @@ import sqlite3
 import time
 from pathlib import Path
 from .archive import Archive
-from .settings import DAILY_USE_LIMIT
 
 
 class AlreadyRunning(RuntimeError):
@@ -148,7 +147,7 @@ class Store(Archive):
                 self.db.execute("DELETE FROM pages WHERE job_id=?", (job_id,))
                 self.db.execute("UPDATE jobs SET question='' WHERE id=?", (job_id,))
 
-    def reserve_use(self, day, job_id):
+    def reserve_use(self, day, job_id, limit):
         # Commands, answers and retries share a persistent allowance per incoming job.
         self.db.execute("BEGIN IMMEDIATE")
         try:
@@ -156,7 +155,7 @@ class Store(Archive):
                 "SELECT 1 FROM daily_uses WHERE day=? AND job_id=?", (day, job_id)).fetchone()
             if not admitted:
                 used = self.db.execute("SELECT count(*) FROM daily_uses WHERE day=?", (day,)).fetchone()[0]
-                if used >= DAILY_USE_LIMIT:
+                if used >= limit:
                     self.db.commit()
                     return False
                 self.db.execute("INSERT INTO daily_uses VALUES (?,?)", (day, job_id))
@@ -172,13 +171,13 @@ class Store(Archive):
             self.db.execute("UPDATE jobs SET status='ignored', question='', error='daily_use_limit' WHERE id=?",
                             (job_id,))
 
-    def silence_excess_pending(self, day, folder):
+    def silence_excess_pending(self, day, folder, limit):
         with self.db:
             self.db.execute("""UPDATE jobs SET status='ignored', question='', error='daily_use_limit'
                 WHERE folder=? AND status='pending'
                 AND id NOT IN (SELECT job_id FROM daily_uses WHERE day=?)
                 AND (SELECT count(*) FROM daily_uses WHERE day=?)>=?""",
-                (folder, day, day, DAILY_USE_LIMIT))
+                (folder, day, day, limit))
 
     def reserve_request(self, day, limit):
         with self.db:

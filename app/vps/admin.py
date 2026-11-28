@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 
 from .archive import backup_database
 from .settings import (ConfigError, atomic_json, config_revision, configuration_lock,
-                       load_config, load_credentials, load_key, update_config, validate, credentials_lock, DAILY_USE_LIMIT)
+                       load_config, load_credentials, load_key, update_config, validate, credentials_lock)
 from .state import Store
 
 LOG = logging.getLogger('zhongyu.admin')
@@ -213,7 +213,7 @@ class AdminApp:
                     'daily_requests': [dict(r) for r in store.db.execute('SELECT * FROM budget ORDER BY day DESC LIMIT 14')],
                     'model': config['model'], 'poll_seconds': config['poll_interval_seconds'],
                     'request_limit': config['max_ai_requests_per_day'], 'timezone': config['timezone'],
-                    'daily_use_limit': DAILY_USE_LIMIT,
+                    'daily_use_limit': config['daily_use_limit'],
                     'daily_uses': store.db.execute(
                         'SELECT count(*) FROM daily_uses WHERE day=?',
                         (dt.datetime.now(ZoneInfo(config['timezone'])).date().isoformat(),)).fetchone()[0],

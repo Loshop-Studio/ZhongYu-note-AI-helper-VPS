@@ -160,7 +160,7 @@ class WorkerTests(Base):
         self.assertFalse(worker.cycle())
         next_day = "2099-01-02"
         for i in range(6):
-            self.assertTrue(self.store.reserve_use(next_day, "used" + str(i)))
+            self.assertTrue(self.store.reserve_use(next_day, "used" + str(i), 6))
         worker.day = lambda: next_day
         self.channel.fail_upload = False
         worker.cycle()

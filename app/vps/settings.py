@@ -9,9 +9,6 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
-DAILY_USE_LIMIT = 6
-
-
 DEFAULTS = {
     "worker_enabled": True,
     "timezone": "Asia/Shanghai",
@@ -24,6 +21,7 @@ DEFAULTS = {
     "max_jobs_per_poll": 5,
     "max_attempts": 3,
     "max_ai_requests_per_day": 200,
+    "daily_use_limit": 6,
     "max_tokens": 4000,
     "thinking": "off",
     "web_search": True,
@@ -111,6 +109,7 @@ def validate(config):
     limits = {
         "poll_interval_seconds": (15, 3600), "max_jobs_per_poll": (1, 20),
         "max_attempts": (1, 10), "max_ai_requests_per_day": (1, 10000),
+        "daily_use_limit": (1, 10000),
         "max_tokens": (200, 8192), "request_timeout_seconds": (10, 300),
         "history_turns": (0, 20), "history_chars": (1000, 30000),
         "max_images": (1, 3),

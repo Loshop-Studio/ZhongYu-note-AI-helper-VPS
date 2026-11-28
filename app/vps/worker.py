@@ -18,7 +18,7 @@ LOG = logging.getLogger("zhongyu.ai")
 HELP = """中育云笔记 AI 助手
 
 在本文件夹新建笔记，把问题写在标题中；图片题请在笔记中附图。
-每天最多使用 6 次（含指令），超额消息静默跳过，零点恢复额度。
+每日使用上限由管理员设置（含指令），超额消息静默跳过，零点恢复额度。
 正文中的手写文字不作为文本直接读取，请附清晰图片。
 
 /搜索 问题：搜索网页后整理回答，并列出来源
@@ -84,6 +84,7 @@ class Worker:
         if word in ("/状态", "/仪表盘"):
             return (f"AI 助手运行中\n模型：{self.config['model']}\n"
                     f"轮询间隔：{self.config['poll_interval_seconds']} 秒\n"
+                    f"每日使用上限：{self.config['daily_use_limit']} 次（含指令）\n"
                     f"输出上限：{self.config['max_tokens']} token\n"
                     f"搜索：{'开启' if self.config['web_search'] else '关闭'}\n"
                     f"当前会话：{self.store.active_session()['id']} · {self.store.active_session()['title']}\n"
@@ -168,10 +169,10 @@ class Worker:
         apply_timezone(self.config)
         if not self.config["worker_enabled"]:
             return
-        if not self.store.reserve_use(self.day(), job["id"]):
+        if not self.store.reserve_use(self.day(), job["id"], self.config["daily_use_limit"]):
             self.store.silence_job(job["id"])
             return
-        self.store.silence_excess_pending(self.day(), job["folder"])
+        self.store.silence_excess_pending(self.day(), job["folder"], self.config["daily_use_limit"])
         if job["attempts"] >= self.config["max_attempts"]:
             text = "该问题连续处理失败，已停止自动重试。请检查服务日志后新建笔记重试。"
             archived = self.store.db.execute('SELECT 1 FROM exchanges WHERE job_id=?', (job['id'],)).fetchone()
@@ -221,9 +222,11 @@ class Worker:
     def deliver(self, channel, folder, renderer):
         rows = self.store.outbox(folder)
         for row in rows:
-            if self.stop.is_set():
+            self.config = load_config(self.data_dir)
+            apply_timezone(self.config)
+            if not self.config["worker_enabled"] or self.stop.is_set():
                 return False
-            if not self.store.reserve_use(self.day(), row["job_id"]):
+            if not self.store.reserve_use(self.day(), row["job_id"], self.config["daily_use_limit"]):
                 self.store.silence_job(row["job_id"])
                 continue
             try:
@@ -275,7 +278,7 @@ class Worker:
         if baseline:
             LOG.info("initial_snapshot folder_ready=true ignored_existing=%d; create a NEW note now", count)
         self.store.set_meta("last_poll", dt.datetime.now(dt.timezone.utc).isoformat())
-        self.store.silence_excess_pending(self.day(), folder)
+        self.store.silence_excess_pending(self.day(), folder, self.config["daily_use_limit"])
         if not self.deliver(channel, folder, renderer):
             return False
         for job in self.store.pending(folder, self.config["max_jobs_per_poll"]):
@@ -284,5 +287,5 @@ class Worker:
             self.prepare(job, channel, renderer)
             if not self.deliver(channel, folder, renderer):
                 return False
-        self.store.silence_excess_pending(self.day(), folder)
+        self.store.silence_excess_pending(self.day(), folder, self.config["daily_use_limit"])
         return True

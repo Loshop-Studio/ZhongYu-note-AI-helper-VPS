@@ -123,7 +123,7 @@ sudo -u zhongyu-ai /opt/zhongyu-ai/.venv/bin/python /opt/zhongyu-ai/app/admin_se
 
 ## 每日使用次数与提示词
 
-每天最多处理 6 条笔记，含普通提问、图片题、搜索和指令。一次任务的自动重试、多个分页共用一次额度，失败任务也占用额度。第 7 条起静默跳过，不发送超限提示；已跳过的消息不会在次日补答。零点按配置的时区恢复，新问题重新计数，重启会保留计数。
+每日使用上限默认 6 条笔记，可在管理台“助手设置 → 记忆与处理节奏”中自定义为 1～10000 条，对应配置字段为 `daily_use_limit`，含普通提问、图片题、搜索和指令。一次任务的自动重试、多个分页共用一次额度，失败任务也占用额度。达到所设上限后静默跳过，不发送超限提示；已跳过的消息不会在次日补答。零点按配置的时区恢复，新问题重新计数，重启会保留计数。修改上限后，当日已用次数继续保留；上调后可处理新的笔记，已跳过消息保持跳过。
 
 此限制与每日模型请求上限分别统计。一次搜索提问可能产生多个 API 请求，但只使用一次笔记额度。管理台总览显示今日使用次数，管理台查询和修改配置不占用笔记额度。此版本首次升级时从新的次数表开始记录，以前版本的问答不追溯计次。
 
@@ -167,6 +167,7 @@ sudo -u zhongyu-ai /opt/zhongyu-ai/.venv/bin/python /opt/zhongyu-ai/app/admin_se
   "ignore_existing_on_first_run": true,
   "max_jobs_per_poll": 5,
   "max_ai_requests_per_day": 200,
+  "daily_use_limit": 6,
   "max_tokens": 4000,
   "thinking": "off",
   "model": "deepseek-flash",
