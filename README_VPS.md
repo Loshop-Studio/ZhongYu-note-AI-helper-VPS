@@ -23,43 +23,68 @@
 
 时间默认 `Asia/Shanghai`。中育协议密钥与本地日期相关，应与服务器日期时区一致。
 
-## Debian / Ubuntu 安装
+## 一键安装与升级
 
-在已解压的部署包或本仓库目录执行：
+需要运行 systemd 的 Linux、Python 3.9+（仅供安装向导使用）、curl、tar 和 CA 证书。Debian 12/13、Ubuntu 22.04/24.04 可使用。运行环境由安装器单独安装 Python 3.12，原系统 Python 保留供其他程序使用。root 模式在缺少基础命令时使用 apt 自动补齐；普通用户缺少这些基础工具时，先请管理员安装 `python3 curl tar ca-certificates`。
 
-```bash
-sudo bash deploy/install.sh
-```
-
-安装器创建专用 `zhongyu-ai` 用户，安装到 `/opt/zhongyu-ai`，数据目录为 `/var/lib/zhongyu-ai`。不自动启用或启动服务。升级时会先停止旧服务并保留数据；验证后手动启动。
-
-在**服务器终端**配置，中育密码和 DeepSeek 密钥输入时不回显：
-
-`--configure` 是程序参数，不能单独执行。首次配置可直接复制下面这一整行：
+用实际部署账号执行：
 
 ```bash
-sudo -u zhongyu-ai /opt/zhongyu-ai/.venv/bin/python /opt/zhongyu-ai/app/ai_worker.py --data-dir /var/lib/zhongyu-ai --configure
+curl -fsSL https://raw.githubusercontent.com/nickfox395/ZhongYu-note-AI-helper-VPS/main/deploy/install.sh | bash
 ```
 
-中育服务器地址应填写学校的 **API 地址**，不是云笔记网站地址；例如 `*.school.zykj.org` 与 `*.api.zykj.org` 用途不同。地址和 HTTP/HTTPS 协议应以学校服务发现结果为准，不能仅凭网站域名猜测。
+安装器会解析 GitHub 分支对应的提交哈希，再下载该提交的源码，屏幕上会显示版本。源码与运行环境准备在独立版本目录；同一安装目录由文件锁保护。
 
-配置完成后检查并启动：
+首次安装按提示输入中育 API 地址、账号、中育密码及 DeepSeek 密钥。学校地址必须是 API 地址。密码和密钥不回显。向导随后询问管理台访问方式和监听端口，完成后自动启用并启动助手及管理台。首次激活链接有效期 24 小时，在浏览器中设置至少 12 字符的管理员密码。
+
+| 模式 | 程序入口 | 数据目录 | 服务管理 |
+| --- | --- | --- | --- |
+| 普通用户 | `~/.local/opt/zhongyu-ai/current` | `~/.local/share/zhongyu-ai` | `systemctl --user` |
+| root / system | `/opt/zhongyu-ai/current` | `/var/lib/zhongyu-ai` | `sudo systemctl` |
+
+普通用户模式会检查并启用 linger，使退出 SSH 后服务仍继续运行。部分主机需要一次 sudo 授权；没有权限时，向导会给出需要管理员执行的 `loginctl enable-linger 用户名` 命令。
+
+系统级首次安装可运行：
 
 ```bash
-sudo -u zhongyu-ai /opt/zhongyu-ai/.venv/bin/python \
-  /opt/zhongyu-ai/app/ai_worker.py --data-dir /var/lib/zhongyu-ai --check
-
-sudo systemctl enable --now zhongyu-ai
-sudo journalctl -u zhongyu-ai -n 50 --no-pager
+curl -fsSL https://raw.githubusercontent.com/nickfox395/ZhongYu-note-AI-helper-VPS/main/deploy/install.sh | sudo bash -s -- --mode system
 ```
 
-`--check` 是离线检查：仅验证配置格式、凭据是否存在、字体和模板，不代表账号鉴权成功。服务启动后才会实际登录、读笔记、调用模型和上传。
+### 管理台入口
 
-首次启动会查找或创建根目录下的 **AI助手** 子文件夹。默认首次扫描仅登记已有笔记，不回答旧问题；看到日志 `initial_snapshot ... folder_ready=true` 后再创建新笔记并移动到该文件夹。新笔记若留在根目录，程序不会处理。若你确实想处理第一次扫描到的旧问题，启动前把 `ignore_existing_on_first_run` 改为 `false`。
+向导默认创建本机 HTTP 入口，端口默认 18765。安装结束会输出一次性激活链接和 SSH 转发命令。在自己的电脑保持转发连接，然后打开链接即可使用后台。该连接只用于管理台，助手在服务器持续运行。
 
-配置中可用 `control_dir` 指定文件夹 ID，或用 `work_dir` 指定父目录、`control_subdir` 指定文件夹名。不允许 `control_dir="0"`，找不到子文件夹也不会退回扫描根目录。解析成功后把文件夹 ID 保存到配置；以后改名不会丢失关联。换文件夹时需清空旧 `control_dir`。
+选择“已有 HTTPS 入口”时，填写已经配置好的公网 HTTPS 地址，并设置对应的监听地址、端口和可信代理 IP。域名、证书与反向代理需在服务器现有 Web 服务中配置好。向导会保存管理台的 Host、Origin、Cookie 与代理设置。首次安装会检查端口占用。
 
-如果旧版自动创建的目录在平板上不可见，升级后在 `ai_config.json` 中清空 `control_dir`，把 `control_subdir` 改为同一父目录下未用过的名字，例如 `AI助手新版`，并启用 `create_folder`。只清空 ID 会按旧名重新选中原目录。下一轮会创建新目录。换目录后，旧队列仍归旧目录，旧回复需在新目录重新提问才能生成可见副本。
+### 现有部署升级
+
+**用户级部署请使用原账号，不加 sudo，重新执行同一条安装命令。** 安装器识别原来的 current 链接和 systemd 服务，保留管理台访问参数、账号、密钥、密码、提示词、每日次数、历史、队列和已导出文件。旧的系统级原地部署也可由 root 使用同一向导升级。
+
+已有完整配置且需要无交互升级时执行：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/nickfox395/ZhongYu-note-AI-helper-VPS/main/deploy/install.sh | bash -s -- --non-interactive
+```
+
+版本切换前停止两项服务并完整备份数据和服务文件。通过管理台登录页、匿名接口鉴权及助手首轮运行检查后，才报告成功。失败时恢复原版本、数据快照与服务启用/运行状态。原来暂停的助手保留暂停设置。首次安装失败时保留已输入配置，可以再次运行向导。
+
+备份位于程序目录的 `backups/时间戳-随机值/`，目录权限为 700，包含凭据，应按私有备份保管。版本目录暂时保留，便于恢复，也可供配置中原有字体路径继续使用。安装失败时请先查看服务日志；旧服务文件与 `state.json` 记录在备份中。
+
+### 指定仓库、版本或使用本地源码
+
+使用组织仓库：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Loshop-Studio/ZhongYu-note-AI-helper-VPS/main/deploy/install.sh | bash -s -- --repo Loshop-Studio/ZhongYu-note-AI-helper-VPS
+```
+
+可加 `--ref 提交哈希或分支名` 选择安装版本。源码已经下载时，在项目根目录运行 `bash deploy/install.sh --source "$PWD"`。这也适用于源码部署压缩包。
+
+### 首次使用
+
+服务启动后会查找或创建根目录下的 **AI助手** 文件夹。默认首次扫描只登记已有笔记，收到 `initial_snapshot` 日志后再新建问题。将问题写在标题，图片题在正文插入照片，移动到助手目录后保存并同步。回答以 `AI回复-问题名称` 命名，长回答在同一本笔记里分页。
+
+配置中可用 `control_dir` 指定目录 ID，或用 `work_dir` 指定父目录、`control_subdir` 指定名字。旧目录在平板上不可见时，可在管理台选择一个未用过的新目录名并清空旧 ID；下一轮创建新目录。已有绑定的目录改名后依然按 ID 关联。
 
 ## Docker Compose
 
@@ -88,29 +113,24 @@ docker compose logs --tail 50 ai
 - 账号与密钥：更新同一中育账号的密码及 DeepSeek 密钥；已存密码/密钥不回显。账号与学校地址与历史库绑定，不在后台直接换成其他账号。
 - 备份与导出：创建一致性备份、下载 SQLite、Markdown、JSON 文件。下载必须登录。
 
-先配置实际 HTTPS 入口。在 InstaBox 可给 8080 端口发布 HTTPS 地址；此端口显示登录页，数据接口另有后台鉴权。普通 VPS 使用 HTTPS 反向代理，并限制源站端口访问。将真实地址写入 `/etc/zhongyu-ai-admin.env`：
+一键安装向导已经配置入口、启用服务并输出激活链接。后续直接打开原网址，用管理员密码登录。已有部署升级会保留原访问参数。
 
-```text
-ADMIN_PUBLIC_ORIGIN=https://你的后台域名
-```
-
-InstaBox 端口代理从本机回环地址转发请求，并通过转发头携带原始域名。在该部署中，还需在同一环境文件设置 `ADMIN_TRUSTED_PROXY=127.0.0.1`。其他 VPS 只填写实际可信代理的地址，不使用通配符；未配置时不信任转发头。
-
-地址只能包含协议和主机（可含端口），不能带路径。后台严格校验 Host、Origin；不要把中育学校网址填到这里。安装后生成首次激活链接并启动：
-
-```bash
-sudo -u zhongyu-ai /opt/zhongyu-ai/.venv/bin/python /opt/zhongyu-ai/app/admin_server.py --origin https://你的后台域名 --setup-link
-sudo systemctl enable --now zhongyu-admin
-```
+手动部署时可通过 `app/admin_server.py` 的 `--host`、`--port`、`--origin` 设置入口，HTTPS 反向代理应将端口转发到管理台。可信代理地址用 `ADMIN_TRUSTED_PROXY` 环境变量配置，只有代理与管理台在同机时填写 `127.0.0.1`。原有服务使用 `EnvironmentFile` 时，升级会继续读取该文件。入口必须为准确的协议和主机，可含端口。
 
 首次链接有效期 24 小时，只能使用一次。打开后自行设置至少 12 个字符的管理员密码；链接中的令牌位于 URL fragment，页面读取后立即从地址栏移除，不放在 HTTP 查询参数或访问日志中。管理员密码与中育密码独立。后续使用普通后台网址和管理员密码登录。
 
 密码使用带随机盐的 PBKDF2-SHA256（600,000 次迭代）保存。会话最长 8 小时，Cookie 使用 HttpOnly、SameSite=Strict，HTTPS 下启用 Secure；修改密码会注销其他会话。写操作校验 Origin 与 CSRF，登录失败次数持久化限流。操作记录只记动作名称，不记录密码、密钥或问答正文。
 
-忘记密码可在服务器终端重新生成激活链接；该命令会注销现有会话，新链接激活后替换密码：
+忘记密码时可重新生成激活链接，该操作会注销现有登录会话。用户级部署在服务器上运行以下命令，`--origin` 填实际管理台入口：
 
 ```bash
-sudo -u zhongyu-ai /opt/zhongyu-ai/.venv/bin/python /opt/zhongyu-ai/app/admin_server.py --origin https://你的后台域名 --reset-access
+~/.local/opt/zhongyu-ai/current/runtime/bin/python   ~/.local/opt/zhongyu-ai/current/app/admin_server.py   --data-dir ~/.local/share/zhongyu-ai   --origin http://127.0.0.1:18765 --reset-access
+```
+
+系统级部署使用以下命令：
+
+```bash
+sudo -u zhongyu-ai /opt/zhongyu-ai/current/runtime/bin/python /opt/zhongyu-ai/current/app/admin_server.py --origin https://你的后台域名 --reset-access
 ```
 
 更新密钥时若当前有任务正在处理，后台会提示稍后重试。可先暂停处理，待当前任务结束后保存；更新完成再恢复。更换模型服务地址必须同时输入新密钥，避免把已有密钥自动发送到新地址。后台配置带版本校验，冲突时刷新后重新保存。
@@ -209,10 +229,10 @@ sudo -u zhongyu-ai /opt/zhongyu-ai/.venv/bin/python /opt/zhongyu-ai/app/admin_se
 以下终端操作可以在服务运行中执行，不需要模型密钥，也不会调用模型：
 
 ```bash
-sudo -u zhongyu-ai /opt/zhongyu-ai/.venv/bin/python /opt/zhongyu-ai/app/ai_worker.py --data-dir /var/lib/zhongyu-ai --list-sessions
-sudo -u zhongyu-ai /opt/zhongyu-ai/.venv/bin/python /opt/zhongyu-ai/app/ai_worker.py --data-dir /var/lib/zhongyu-ai --search-history '二次函数'
-sudo -u zhongyu-ai /opt/zhongyu-ai/.venv/bin/python /opt/zhongyu-ai/app/ai_worker.py --data-dir /var/lib/zhongyu-ai --show-history 35
-sudo -u zhongyu-ai /opt/zhongyu-ai/.venv/bin/python /opt/zhongyu-ai/app/ai_worker.py --data-dir /var/lib/zhongyu-ai --export-session 12
+sudo -u zhongyu-ai /opt/zhongyu-ai/current/runtime/bin/python /opt/zhongyu-ai/current/app/ai_worker.py --data-dir /var/lib/zhongyu-ai --list-sessions
+sudo -u zhongyu-ai /opt/zhongyu-ai/current/runtime/bin/python /opt/zhongyu-ai/current/app/ai_worker.py --data-dir /var/lib/zhongyu-ai --search-history '二次函数'
+sudo -u zhongyu-ai /opt/zhongyu-ai/current/runtime/bin/python /opt/zhongyu-ai/current/app/ai_worker.py --data-dir /var/lib/zhongyu-ai --show-history 35
+sudo -u zhongyu-ai /opt/zhongyu-ai/current/runtime/bin/python /opt/zhongyu-ai/current/app/ai_worker.py --data-dir /var/lib/zhongyu-ai --export-session 12
 ```
 
 导出从一致性快照生成，包含该会话所有记录，不受上下文长度限制。云笔记只返回导出位置；文件位于私有服务目录，需要通过有 sudo 权限的服务器终端取出。例如将下例中的实际导出目录替换后执行，再从个人目录下载：
@@ -232,7 +252,7 @@ sudo cat /var/lib/zhongyu-ai/exports/session-12-实际导出编号/conversation.
 备份使用 SQLite 在线备份接口，校验完整性和外键，再以单文件原子发布。保留最近 7 份日备份和 4 份周备份；升级前备份 `pre-history-v2.sqlite3` 和手动备份不自动清理。日/周备份是该周期首次检查时的快照，若要保存最新内容，执行：
 
 ```bash
-sudo -u zhongyu-ai /opt/zhongyu-ai/.venv/bin/python /opt/zhongyu-ai/app/ai_worker.py --data-dir /var/lib/zhongyu-ai --backup
+sudo -u zhongyu-ai /opt/zhongyu-ai/current/runtime/bin/python /opt/zhongyu-ai/current/app/ai_worker.py --data-dir /var/lib/zhongyu-ai --backup
 ```
 
 自动备份包含历史、会话、队列、去重和请求计数，不包含外部的凭据文件、导出目录或原图。同机备份能应对数据库误操作，不能应对整机/磁盘丢失；需要时将备份复制到异地保存，本次不自动上传个人历史到第三方。
@@ -253,8 +273,8 @@ sudo -u zhongyu-ai /opt/zhongyu-ai/.venv/bin/python /opt/zhongyu-ai/app/ai_worke
 看状态：
 
 ```bash
-sudo -u zhongyu-ai /opt/zhongyu-ai/.venv/bin/python \
-  /opt/zhongyu-ai/app/ai_worker.py --data-dir /var/lib/zhongyu-ai --status
+sudo -u zhongyu-ai /opt/zhongyu-ai/current/runtime/bin/python \
+  /opt/zhongyu-ai/current/app/ai_worker.py --data-dir /var/lib/zhongyu-ai --status
 sudo systemctl status zhongyu-ai --no-pager
 ```
 

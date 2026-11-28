@@ -7,8 +7,8 @@ root = Path(__file__).resolve().parents[1]
 files = [root / name for name in (
     "LICENSE", "README_VPS.md", "requirements-vps.txt", "Dockerfile", "compose.yml",
     ".dockerignore", ".gitattributes", "app/ai_worker.py", "app/zy_client.py", "app/zy_upload.py",
-    "deploy/install.sh", "deploy/zhongyu-ai.service", "deploy/package.py", "tests/test_vps.py", "tests/test_history.py",
-    "app/admin_server.py", "deploy/zhongyu-admin.service", "tests/test_admin.py",
+    "deploy/install.sh", "deploy/setup.py", "deploy/zhongyu-ai.service", "deploy/package.py", "tests/test_vps.py", "tests/test_history.py",
+    "app/admin_server.py", "deploy/zhongyu-admin.service", "tests/test_admin.py", "tests/test_installer.py",
 )]
 files += sorted((root / "app/vps").glob("*.py"))
 files += sorted(p for p in (root / 'app/admin_static').iterdir() if p.is_file())

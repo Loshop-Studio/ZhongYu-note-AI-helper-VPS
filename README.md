@@ -26,21 +26,27 @@
 
 管理台总览显示今日已使用次数。系统提示词在“助手设置 → 回答风格与系统提示词”保存后，对下一道问题的模型请求生效。已生成的回答保留生成时的内容。模型请求上限单独统计搜索和生成请求，同时受所设每日使用上限约束。
 
-## 在 VPS 上首次安装
+## 一键安装和升级
 
-以下命令适用于 Debian 12 或 Ubuntu 24.04，使用 systemd 和 Python 3.11 及以上版本。在克隆或解压后的项目根目录执行：
+在运行 systemd 的 Linux 服务器上，用实际部署账号执行以下一行命令：
 
 ```bash
-sudo bash deploy/install.sh
-sudo -u zhongyu-ai /opt/zhongyu-ai/.venv/bin/python /opt/zhongyu-ai/app/ai_worker.py --data-dir /var/lib/zhongyu-ai --configure
-sudo -u zhongyu-ai /opt/zhongyu-ai/.venv/bin/python /opt/zhongyu-ai/app/ai_worker.py --data-dir /var/lib/zhongyu-ai --check
-sudo systemctl enable --now zhongyu-ai
-sudo journalctl -u zhongyu-ai -n 50 --no-pager
+curl -fsSL https://raw.githubusercontent.com/nickfox395/ZhongYu-note-AI-helper-VPS/main/deploy/install.sh | bash
 ```
 
-配置向导会询问学校的中育 **API 地址**、中育账号密码和 DeepSeek API 密钥。`--check` 在本机检查配置、字体和页面模板；服务启动后才会登录中育。默认首次扫描只登记已有笔记。看到日志 `initial_snapshot` 后，在平板上新建第一道题即可验证完整流程。
+首次安装会自动下载指定 GitHub 提交、准备 Python 3.12 与依赖、引导填写中育 API 地址、账号密码和 DeepSeek 密钥，配置管理台并启动两项服务。密码和密钥在终端中输入时隐藏。结束时输出管理台的一次性激活链接，打开链接设置管理员密码即可使用。
 
-使用 Docker Compose、配置文件夹、调整轮询间隔或迁移账号数据时，请参阅 [VPS 部署与运维指南](README_VPS.md)。同一个账号和提问目录应由一个运行中的助手处理。
+普通用户自动安装到 `~/.local/opt/zhongyu-ai`，数据保存在 `~/.local/share/zhongyu-ai`。管理台默认通过本机端口和 SSH 转发访问，安装器会给出转发命令。也可以在向导中填写已有的 HTTPS 反向代理入口、监听端口和可信代理地址。
+
+**现有用户级部署升级也执行同一条命令。** 使用原账号运行即可识别原来的服务和数据目录，沿用账号、密钥、管理台密码、提示词、每日使用上限及历史。升级先准备新运行环境，再停服备份、切换版本；健康检查失败时自动恢复。已保存配置的部署可使用 `bash -s -- --non-interactive` 无交互升级。
+
+需要系统级安装时，以 root 运行同一个脚本，或执行：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/nickfox395/ZhongYu-note-AI-helper-VPS/main/deploy/install.sh | sudo bash -s -- --mode system
+```
+
+系统级程序位于 `/opt/zhongyu-ai/current`，数据位于 `/var/lib/zhongyu-ai`。已有用户级部署应继续使用原账号升级。详细的依赖要求、指定版本、HTTPS 和失败恢复说明见 [VPS 部署与运维指南](README_VPS.md)。
 
 ## 管理台怎么用
 
