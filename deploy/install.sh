@@ -38,8 +38,9 @@ fi
 [[ $repo =~ ^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$ && $ref =~ ^[a-zA-Z0-9_./-]+$ ]] || { echo '仓库或版本无效' >&2; exit 2; }
 download_dir=$(mktemp -d -t zhongyu-install.XXXXXXXX)
 trap 'rm -rf -- "$download_dir"' EXIT
+encoded_ref=$(python3 -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$ref")
 curl -fLsS --retry 3 --connect-timeout 15 --max-time 90 --proto '=https' \
-  "https://api.github.com/repos/$repo/commits/$ref" -o "$download_dir/commit.json"
+  "https://api.github.com/repos/$repo/commits/$encoded_ref" -o "$download_dir/commit.json"
 revision=$(python3 -c 'import json,re,sys; s=json.load(open(sys.argv[1]))["sha"]; assert re.fullmatch("[0-9a-f]{40}",s); print(s)' "$download_dir/commit.json")
 echo "下载 $repo 的提交 $revision"
 curl -fLsS --retry 3 --connect-timeout 15 --max-time 300 --proto '=https' \

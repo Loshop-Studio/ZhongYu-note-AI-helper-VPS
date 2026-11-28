@@ -274,7 +274,7 @@ else: shutil.copyfile(os.environ['ARCHIVE'],target)
             result = subprocess.run(['bash', str(ROOT / 'deploy/install.sh'), '--repo', 'owner/repo',
                                      '--ref', 'tagged/test'], env=env, capture_output=True, text=True)
             urls = (root / 'urls').read_text().splitlines()
-            self.assertEqual(urls, ['https://api.github.com/repos/owner/repo/commits/tagged/test',
+            self.assertEqual(urls, ['https://api.github.com/repos/owner/repo/commits/tagged%2Ftest',
                                    'https://codeload.github.com/owner/repo/tar.gz/' + 'a' * 40])
             self.assertEqual(list((root / 'tmp').iterdir()), [])
             self.assertFalse((root / 'escape').exists())
