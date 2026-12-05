@@ -46,6 +46,20 @@ class AdminTests(Base):
         self.csrf = result['data']['csrf']
         return token
 
+    def test_catalog_and_discovery_never_forward_old_key_to_new_provider(self):
+        self.login()
+        view=self.call('/api/config')['data']
+        providers=view["providers"]
+        self.assertIn("claude",providers)
+        with patch("vps.provider.DeepSeek.models",return_value=["model-1"]) as call:
+            for body in [dict(provider="claude",base=providers["claude"][1]),
+                         dict(provider="deepseek",base="https://other.invalid")]:
+                self.assertEqual(self.call("/api/models",body)["status"],400)
+            call.assert_not_called()
+            result=self.call("/api/models",dict(provider="claude",base=providers["claude"][1],key="offline-test-key"))
+            self.assertEqual(result["data"]["models"],["model-1"])
+        self.assertEqual(self.call('/api/config')['data']['revision'],view['revision'])
+
     def test_new_account_setup_in_locked_dashboard(self):
         self.login()
         (self.data / 'zy_credentials.json').unlink()

@@ -21,3 +21,9 @@ input:disabled,textarea:disabled{opacity:1;background:var(--paper);color:var(--m
  --green:color-mix(in srgb,var(--accent) 35%,white);--light:color-mix(in srgb,var(--green) 12%,var(--white));--gold:#e2bb75;--red:#f49d96}
  .primary,.brand-mark{color:#171421}.formula{filter:invert(1)}
 }
+
+.model-field{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:9px 12px;align-items:end;grid-column:1/-1}
+.model-field small,.model-field select{grid-column:1/-1}
+.form-grid label,.model-field select{min-width:0}
+#model-list[hidden]{display:none}
+@media(max-width:480px){.model-field{grid-template-columns:minmax(0,1fr)}}

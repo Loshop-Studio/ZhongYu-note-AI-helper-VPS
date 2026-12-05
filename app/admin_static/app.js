@@ -66,12 +66,20 @@ async function sessionsView() {
 }
 const numericFields={poll_interval_seconds:['检查间隔（秒）',15,3600],max_jobs_per_poll:['每轮最多处理任务',1,20],max_attempts:['失败最多尝试次数',1,10],max_ai_requests_per_day:['每日模型请求上限',1,10000],daily_use_limit:['每日使用上限（条，含指令）',1,10000],max_tokens:['单次输出上限（token）',200,8192],request_timeout_seconds:['请求超时（秒）',10,300],history_turns:['带入模型的最近问答轮数',0,20],history_chars:['上下文字符上限',1000,30000],max_images:['每题最多图片数',1,3]};
 function field(key, value) {if(numericFields[key]){const [name,min,max]=numericFields[key];return `<label>${name}<input type="number" name="${key}" min="${min}" max="${max}" required value="${value}"></label>`;}return '';}
-const presets={
-  deepseek:['DeepSeek','https://api.deepseek.com','deepseek-flash'],
-  qwen:['阿里云百炼','https://dashscope.aliyuncs.com/compatible-mode/v1','qwen3-vl-plus'],
-  siliconflow:['硅基流动','https://api.siliconflow.cn/v1',''],
-  compatible:['自定义 Chat Completions','','']
-};
+let presets={};
+const protocolName={chat:'Chat Completions',responses:'Responses',messages:'Claude Messages',generateContent:'Gemini generateContent'};
+async function getModels(){
+  const f=$('#credentials-form').elements, choices=$('#model-list');
+  const provider=f.provider.value, base=f.deepseek_base_url.value, key=f.deepseek_key.value;
+  choices.hidden=true;
+  const {models}=await api('/api/models',{provider,base,key});
+  if(f.provider.value!==provider||f.deepseek_base_url.value!==base||f.deepseek_key.value!==key)return;
+  if(!models.length)return toast('厂商未返回模型，请手动填写 ID。');
+  choices.replaceChildren(new Option('从 '+models.length+' 个模型中选择',''), ...models.map(id=>new Option(id,id)));
+  choices.hidden=false;
+  choices.onchange=()=>{if(choices.value)f.model.value=choices.value;};
+  choices.focus();
+}
 function appearance(color){
   if(!/^#[a-f0-9]{6}$/i.test(color))color='#7144bd';
   document.documentElement.style.setProperty('--accent',color);
@@ -79,14 +87,21 @@ function appearance(color){
 }
 appearance(localStorage.themeColor);
 document.addEventListener('change',e=>{
+  if(['deepseek_base_url','deepseek_key'].includes(e.target.name))$('#model-list').hidden=true;
   if(e.target.id==='accent')appearance(e.target.value);
   if(e.target.name==='provider'){
     const f=e.target.form.elements, [,base,model]=presets[e.target.value];
-    f.deepseek_base_url.value=base; f.model.value=model; f.deepseek_key.value='';
+    const kind=e.target.value,c=state.config.config,current=kind===c.provider;
+    f.deepseek_base_url.value=current?c.deepseek_base_url:base;
+    f.model.value=current?c.model:model;f.deepseek_key.value='';
+    f.deepseek_key.required=!current||!state.config.credentials.deepseek_key_set;
+    f.page_vision.checked=current?c.page_vision:presets[kind][4];
+    $('#wire').textContent=protocolName[presets[kind][3]];
+    $('#model-list').hidden=true;
   }
 });
 function connections(v){
-  const c=v.config,cr=v.credentials;
+  const c=v.config,cr=v.credentials;presets=v.providers;
   return `<section class="card settings-section"><details ${!cr.password_set?'open':''}><summary>首次使用 · 从连接到提问</summary>
   <ol><li>填入学校的中育 API、账号和密码，选择模型并保存密钥。首次保存会启动助手。</li>
   <li>等总览显示“运行正常”，在平板同步云笔记，打开 ${esc(c.control_subdir)}。</li>
@@ -98,10 +113,13 @@ function connections(v){
   <label>中育账号<input name="userName" required ${cr.bound?'readonly':''} value="${esc(cr.userName)}"></label>
   <label>中育密码<input name="password" type="password" autocomplete="new-password" ${cr.password_set?'':'required'}></label>
   <label>模型厂商<select name="provider">${Object.entries(presets).map(([k,p])=>`<option value="${k}" ${k===c.provider?'selected':''}>${p[0]}</option>`).join('')}</select></label>
-  <label>模型 API 地址<input name="deepseek_base_url" type="url" required value="${esc(c.deepseek_base_url)}"><small>兼容接口填到 /chat/completions 前，更换地址请填新密钥。百炼可填写工作空间专属地址。</small></label>
-  <label>模型 ID<input required name="model" value="${esc(c.model)}"></label>
+  <label>模型 API 地址<input name="deepseek_base_url" type="url" required value="${esc(c.deepseek_base_url)}"><small><span id="wire">${protocolName[presets[c.provider][3]]}</span> · 更换厂商或地址须填写新密钥。</small></label>
   <label>模型密钥<input type="password" name="deepseek_key" autocomplete="new-password" ${cr.deepseek_key_set?'':'required'}></label>
-  <label class="toggle"><input type="checkbox" name="page_vision" ${c.page_vision?'checked':''}>把页面发给视觉模型识别文字、手写和图片。纯文本模型请关闭。</label>
+  <div class="full model-field"><label>模型 ID<input required name="model" value="${esc(c.model)}" placeholder="填写厂商提供的模型或接入点 ID"></label>
+  <button type="button" data-action="models">获取模型列表</button>
+  <select id="model-list" aria-label="选择模型 ID" hidden></select>
+  <small>使用厂商的 API 密钥。获取列表不会切换模型，保存后才生效。</small></div>
+  <label class="toggle full"><input type="checkbox" name="page_vision" ${c.page_vision?'checked':''}>把页面发给视觉模型识别文字、手写和图片。纯文本模型请关闭。</label>
   </div><div class="form-actions"><button class="primary" type="submit">${cr.password_set?'保存连接':'保存并启动'}</button></div></form>
   <section class="card settings-section"><h2>${v.tester?'永久测试版 · 开发功能已解锁':v.developer?'开发版':'分发版 · 高中知识点答疑'}</h2>
   <p>${v.developer?'可自定义提示词和次数。':'每天 10 次，北京时间零点重置。提示词固定。'} 问题与指令共用额度，超限静默跳过。</p>
@@ -172,7 +190,8 @@ document.addEventListener('click',async e=>{
   const button=e.target.closest('button[data-action]');if(!button)return;const {action,id,kind,page,title}=button.dataset;
   button.disabled=true;
   try{
-    if(['edition','upgrade','purple','white'].includes(action))await extras(action);
+    if(action==='models')await getModels();
+    else if(['edition','upgrade','purple','white'].includes(action))await extras(action);
     else if(action==='detail')await detail(id);
     else if(['new-session','rename','clear-context','password'].includes(action))editDialog(action,id,title);
     else if(action==='close-modal')$('#modal').close();

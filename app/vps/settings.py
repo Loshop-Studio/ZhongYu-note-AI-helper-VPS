@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
 from . import edition
+from .catalog import PROVIDERS
 
 DEFAULTS = {
     "provider": "deepseek",
@@ -119,7 +120,7 @@ def validate_url(value, field):
 
 
 def validate(config):
-    if config["provider"] not in ("deepseek", "qwen", "siliconflow", "compatible"):
+    if not isinstance(config["provider"], str) or config["provider"] not in PROVIDERS:
         raise ConfigError("未知模型厂商")
     if type(config["page_vision"]) is not bool or type(config["reply_images"]) is not bool:
         raise ConfigError("图片选项无效")
@@ -210,5 +211,5 @@ def load_key(data_dir):
                 hashlib.sha256(value.encode()).hexdigest() != pair["digest"]):
             raise ConfigError("模型地址与密钥不匹配，请在后台重新保存")
     if len(value) < 20 or any(c.isspace() for c in value) or value.upper() in ("REPLACE_ME", "PASTE_HERE"):
-        raise ConfigError("缺少 DeepSeek 密钥；请运行 --configure 或设置 DEEPSEEK_API_KEY")
+        raise ConfigError("请在管理台填写有效的模型 API 密钥")
     return value

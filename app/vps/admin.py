@@ -21,6 +21,7 @@ from .settings import (ConfigError, atomic_json, config_revision, configuration_
                        load_config, load_credentials, load_key, update_config, validate, credentials_lock)
 from .state import Store
 from . import edition
+from .catalog import PROVIDERS
 from .settings import validate_url, save_config
 
 LOG = logging.getLogger('zhongyu.admin')
@@ -203,7 +204,7 @@ class AdminApp:
             identity['deepseek_key_set'] = False
         with self.store() as store:
             identity['bound'] = bool(store.meta('account'))
-        return {'tester': edition.developer(self.data_dir) and edition.grant(self.data_dir).get('code','').startswith('ZYT1-'),
+        return {'providers': PROVIDERS, 'tester': edition.developer(self.data_dir) and edition.grant(self.data_dir).get('code','').startswith('ZYT1-'),
                 'developer': edition.developer(self.data_dir), 'config': config, 'revision': config_revision(config), 'credentials': identity}
 
     def status(self):
@@ -301,10 +302,28 @@ class AdminApp:
                 raise HTTPError(400, '配置保存参数无效。')
             old = load_config(self.data_dir)
             # Existing provider secrets must not silently follow an edited API host.
-            if changes.get('deepseek_base_url', old['deepseek_base_url']) != old['deepseek_base_url']:
+            if any(changes.get(k, old[k]) != old[k] for k in ('deepseek_base_url','provider')):
                 raise HTTPError(400, '更换模型服务地址请使用“账号与密钥”表单，并同时提供新密钥。')
             update_config(self.data_dir, changes, body['revision'])
             result = self.config_view()
+        elif path == '/api/models':
+            from .provider import DeepSeek, ProviderError
+            kind = body.get("provider")
+            base = str(body.get("base","")).rstrip("/")
+            if not isinstance(kind,str) or kind not in PROVIDERS or not base or base!=PROVIDERS[kind][1]:
+                raise HTTPError(400,"自动获取仅支持预设地址。专属或自定义地址请手填模型 ID。")
+            with configuration_lock(self.data_dir):
+                config=load_config(self.data_dir)
+                key=str(body.get("key","")).strip()
+                if not key and kind==config["provider"] and base==config["deepseek_base_url"].rstrip("/"):
+                    key=load_key(self.data_dir)
+                if not key or not key.isascii() or len(key)>1024 or any(c.isspace() for c in key):
+                    raise HTTPError(400,"请先填写该厂商的 API 密钥。")
+            config.update(provider=kind,deepseek_base_url=base,request_timeout_seconds=12)
+            try:
+                result={"models":DeepSeek(key,config,lambda:False).models()}
+            except ProviderError as e:
+                raise HTTPError(400,"无法读取模型列表（"+e.code+"），请核对密钥或手填模型 ID。") from None
         elif path == '/api/upgrade':
             from .upgrade import run
             result = run(self.data_dir, body.get('target'))
@@ -399,7 +418,7 @@ class AdminApp:
                 raise HTTPError(400, '中育密码格式无效。')
             if key and (not 20 <= len(key) <= 1024 or any(c.isspace() for c in key)):
                 raise HTTPError(400, '模型密钥格式无效。')
-            if base != config['deepseek_base_url'] and not key:
+            if (base != config['deepseek_base_url'] or body.get('provider',config['provider'])!=config['provider']) and not key:
                 raise HTTPError(400, '更换模型服务地址必须同时填写新密钥。')
             if os.environ.get("DEEPSEEK_API_KEY") and (key or base != config['deepseek_base_url']):
                 raise HTTPError(400, "请先移除服务环境中的 DEEPSEEK_API_KEY")

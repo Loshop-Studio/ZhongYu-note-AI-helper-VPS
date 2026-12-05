@@ -1,5 +1,6 @@
 """DeepSeek chat, vision and explicit search. No desktop tools are exposed."""
 import json
+from . import protocols
 import urllib.error
 import urllib.request
 
@@ -31,7 +32,7 @@ class DeepSeek:
         req = urllib.request.Request(
             self.config["deepseek_base_url"].rstrip("/") + path,
             data=json.dumps(body, ensure_ascii=False).encode() if body is not None else None,
-            headers={"Authorization": "Bearer " + self.key, "Content-Type": "application/json"})
+            headers=protocols.headers(self.config["provider"],self.key))
         try:
             with self.opener.open(req, timeout=self.config["request_timeout_seconds"]) as response:
                 raw = response.read(4 * 1024 * 1024 + 1)
@@ -47,6 +48,23 @@ class DeepSeek:
             raise ProviderError("network_error") from None
         except (ValueError, UnicodeError):
             raise ProviderError("invalid_json") from None
+
+    def models(self):
+        kind = self.config["provider"]
+        path = "/models?pageSize=1000" if kind=="gemini" else "/models"
+        result = self.request(path,billed=False)
+        if not isinstance(result, dict):
+            raise ProviderError("invalid_models")
+        models = set()
+        for row in result.get("data", result.get("models", [])) or []:
+            if not isinstance(row,dict):
+                continue
+            if kind=="gemini" and "generateContent" not in row.get("supportedGenerationMethods",[]):
+                continue
+            name = row.get("name","").removeprefix("models/") if kind=="gemini" else row.get("id")
+            if isinstance(name,str) and 0<len(name)<256 and self.key not in name:
+                models.add(name)
+        return sorted(models)[:1000]
 
     def answer(self, question, urls, history, search=False):
         native = self.config["provider"] == "deepseek"
@@ -86,9 +104,13 @@ class DeepSeek:
         if not native:
             body.pop("thinking")
             body.pop("reasoning_effort", None)
-        prefix = "/v1" if native and not self.config["deepseek_base_url"].rstrip("/").endswith("/v1") else ""
-        result = self.request(prefix + "/chat/completions", body)
         try:
+            path, body = protocols.encode(self.config,prompt,urls,history,body)
+        except ValueError as exc:
+            raise ProviderError("invalid_model" if str(exc)=="invalid_model" else "invalid_note_image",True) from None
+        result = self.request(path,body)
+        try:
+            result = protocols.decode(self.config["provider"],result)
             choice = result["choices"][0]
             answer = choice["message"]["content"]
             if isinstance(answer, list):
@@ -97,7 +119,7 @@ class DeepSeek:
                                    for p in answer if p.get("type") in ("text","image_url"))
             if not isinstance(answer, str) or not answer.strip():
                 raise ValueError()
-        except (KeyError, IndexError, TypeError, ValueError):
+        except (KeyError, IndexError, TypeError, ValueError, AttributeError):
             raise ProviderError("empty_answer") from None
         if choice.get("finish_reason") == "length":
             answer += "\n\n（本次达到输出上限，可发送“继续”或用 /上限 调整。）"

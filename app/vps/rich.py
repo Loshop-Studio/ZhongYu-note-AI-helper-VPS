@@ -16,7 +16,7 @@ W, H = RIGHT - LEFT, BOTTOM - TOP
 MATH = re.compile(r"(\x60+).*?\1|~~~.*?~~~|\$\$(.+?)\$\$|\\\[(.+?)\\\]|\\\((.+?)\\\)|(?<!\\)\$([^\n$]+?)\$", re.S)
 
 
-def fetch(url, hosts):
+def fetch(url, hosts, size=(W, 880)):
     p = urlsplit(url)
     if (p.scheme != 'https' or p.hostname not in hosts or p.port not in (443, None)
             or p.username or p.password or len(url) > 2048):
@@ -39,7 +39,7 @@ def fetch(url, hosts):
         with Image.open(io.BytesIO(raw), formats=["PNG","JPEG","WEBP"]) as img:
             if img.width * img.height > 12000000:
                 raise ValueError()
-            img.thumbnail((W, 880))
+            img.thumbnail(size)
             return img.convert("RGBA")
     finally:
         conn.close()
