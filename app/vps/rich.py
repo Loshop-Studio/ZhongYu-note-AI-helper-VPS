@@ -45,12 +45,21 @@ def fetch(url, hosts, size=(W, 880)):
         conn.close()
 
 
-def formula(expr, display):
+def formula(expr, display, face=None):
     import ziamath
     import resvg_py
-    if len(expr) > 1500 or re.search(r"[\u3400-\u9fff]|\\(?:def|newcommand|renewcommand|href|include|color|style|hspace|vspace|rule|kern)", expr):
+    if len(expr) > 1500 or re.search(r"\\(?:def|newcommand|renewcommand|href|include|color|style|hspace|vspace|rule|kern)", expr):
         raise ValueError()
-    m = ziamath.Latex(expr.strip(), size=70, inline=not display, margin=5)
+    from .math_cjk import CJK, MixedLatex
+    options = dict(size=70,inline=not display,margin=5)
+    if CJK.search(expr):
+        if face is None:
+            from .render import Renderer
+            from .settings import DEFAULTS
+            face = Renderer(DEFAULTS).regular
+        m = MixedLatex(expr.strip(),face,**options)
+    else:
+        m = ziamath.Latex(expr.strip(),**options)
     w, h = m.getsize()
     if not (0 < w < 50000 and 0 < h < 30000):
         raise ValueError()
@@ -209,7 +218,7 @@ def layout(renderer, source):
                         if display:
                             flush()
                         try:
-                            picture(formula(expr, display))
+                            picture(formula(expr, display, renderer.regular))
                         except Exception:
                             words(expr, "code")
                         if display:

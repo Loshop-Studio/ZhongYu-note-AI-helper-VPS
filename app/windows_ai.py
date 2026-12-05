@@ -15,7 +15,7 @@ def main():
     os.environ["ZY_DATA_DIR"] = str(data)
     if "--check" in sys.argv:
         from vps.rich import formula
-        formula(r"\frac{1}{2}", True)
+        formula(r"\frac{n_{\text{水}}}{n_{\text{空}}}", True)
         return ai_worker.main(["--check"])
     origin = "http://127.0.0.1:18765"
     app = AdminApp(data, origin)

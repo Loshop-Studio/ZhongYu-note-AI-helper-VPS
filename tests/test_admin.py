@@ -46,6 +46,44 @@ class AdminTests(Base):
         self.csrf = result['data']['csrf']
         return token
 
+    def test_delete_disables_folder_and_removes_history_without_refund(self):
+        self.login()
+        folders={"root":[dict(fileId=i,type=0,fileName=i) for i in ("a","b")],
+                 "a":[note(1,"保留会话")],"b":[note(2,"待删会话")]}
+        self.channel.children=folders.__getitem__
+        self.worker().cycle()
+        number=self.store.current_folder_session()['id']
+        uses=self.call('/api/status')['data']['daily_uses']
+        body=dict(action='delete',id=number)
+        self.assertEqual(self.call('/api/sessions',body)['status'],400)
+        body['confirm']=True
+        self.assertEqual(self.call('/api/sessions',body,csrf="bad")['status'],403)
+        with credentials_lock(self.data):
+            self.assertEqual(self.call('/api/sessions',body)['status'],409)
+        self.assertEqual(self.call('/api/sessions',body)['status'],200)
+        self.assertEqual(self.store.current_folder_session()['id'],int(self.store.meta("session:a")))
+        self.assertEqual(len(self.store.search_history("待删会话")),0)
+        self.assertEqual(len(self.store.search_history("保留会话")),1)
+        folders["b"].append(note(3))
+        self.restart()
+        self.worker().cycle()
+        self.assertIsNone(self.store.meta("session:b"))
+        self.assertEqual(self.call('/api/status')['data']['daily_uses'],uses)
+        self.assertEqual(len(self.channel.uploads),2)
+        self.assertEqual(list(self.store.db.execute("PRAGMA foreign_key_check")),[])
+        if self.store.meta("search_index")=="trigram":
+            with self.store.db:
+                self.store.db.execute("INSERT INTO exchange_fts(exchange_fts,rank) VALUES ('integrity-check',1)")
+
+    def test_delete_last_session_then_start_new_folder(self):
+        self.login()
+        self.assertEqual(self.call('/api/sessions',dict(action="delete",id=1,confirm=True))["status"],200)
+        self.assertEqual(self.call('/api/sessions')["data"]["items"],[])
+        self.channel.notes=[note(1)]
+        self.worker().cycle()
+        self.assertEqual(len(self.channel.uploads),1)
+        self.assertGreater(self.store.current_folder_session()["id"],1)
+
     def test_catalog_and_discovery_never_forward_old_key_to_new_provider(self):
         self.login()
         view=self.call('/api/config')['data']

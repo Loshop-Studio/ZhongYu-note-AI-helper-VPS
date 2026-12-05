@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 UNIT = "zhongyu-online-upgrade"
 
 
-VERSION = "v2.2.0"
+VERSION = "v2.3.0"
 SETUP = "ZhongYuAI-Setup-x64.exe"
 
 

@@ -118,6 +118,38 @@ class Archive:
             LEFT JOIN exchanges e ON e.session_id=s.id GROUP BY s.id
             ORDER BY (s.id=?) DESC,s.id DESC LIMIT 10 OFFSET ?''', (self.current_folder_session()['id'],(page - 1) * 10)).fetchall()
 
+    def delete_session(self, number):
+        """Caller holds the worker cycle lock. Never delete cloud notes or refund uses."""
+        with self.db as db:
+            db.execute("BEGIN IMMEDIATE")
+            self.session(number)
+            folders = [r[0][8:] for r in db.execute(
+                "SELECT key FROM meta WHERE key LIKE 'session:%' AND value=?", (str(number),))]
+            for folder in folders:
+                db.execute("INSERT OR REPLACE INTO meta VALUES (?, '1')", ("disabled:" + folder,))
+                # Commands and pending items do not yet have an exchange/session ID.
+                db.execute("UPDATE jobs SET session_id=? WHERE folder=? AND session_id IS NULL", (number,folder))
+                for prefix in ("session:","label:","rename:"):
+                    db.execute("DELETE FROM meta WHERE key=?", (prefix+folder,))
+            for table in ("note_renames","pages","command_receipts"):
+                db.execute(f"DELETE FROM {table} WHERE job_id IN (SELECT id FROM jobs WHERE session_id=?)", (number,))
+            if self.meta("search_index") == "trigram":
+                db.execute("""INSERT INTO exchange_fts(exchange_fts,rowid,question,answer)
+                              SELECT 'delete',id,question,answer FROM exchanges WHERE session_id=?""", (number,))
+            db.execute("DELETE FROM history WHERE id IN (SELECT legacy_id FROM exchanges WHERE session_id=?)", (number,))
+            db.execute("DELETE FROM exchanges WHERE session_id=?", (number,))
+            db.execute("""UPDATE jobs SET session_id=NULL,context_epoch=NULL,question='',status='ignored',
+                          error='session_deleted' WHERE session_id=?""", (number,))
+            db.execute("DELETE FROM sessions WHERE id=?", (number,))
+            order = [sub for sub in json.loads(self.meta("folder_order","[]")) if sub not in folders]
+            db.execute("INSERT OR REPLACE INTO meta VALUES ('folder_order',?)", (json.dumps(order),))
+            if self.meta("current_folder") in folders:
+                db.execute("UPDATE meta SET value=? WHERE key='current_folder'", (order[0] if order else "",))
+            if self.meta("active_session")==str(number):
+                current = self.current_folder_session()["id"]
+                fallback = db.execute("SELECT max(id) FROM sessions").fetchone()[0]
+                db.execute("UPDATE meta SET value=? WHERE key='active_session'", (str(current or fallback or 0),))
+
     def session_action(self, action, value=None, job_id=None):
         """Receipt and mutation are atomic: a crash before reply upload cannot repeat it."""
         with self.db:

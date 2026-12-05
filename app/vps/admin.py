@@ -347,7 +347,16 @@ class AdminApp:
                 else:
                     number = self.integer(body.get('id'), default=0)
                     store.session(number)
-                    if action == 'rename':
+                    if action == "delete":
+                        if body.get("confirm") is not True:
+                            raise HTTPError(400,"请先确认删除会话。")
+                        try:
+                            with credentials_lock(self.data_dir,exclusive=True,blocking=False):
+                                store.delete_session(number)
+                        except BlockingIOError:
+                            raise HTTPError(409,"助手正在处理笔记，请稍后再删除。") from None
+                        result = {"ok": True}
+                    elif action == 'rename':
                         title = str(body.get('title', '')).strip()
                         if not 1 <= len(title) <= 80:
                             raise HTTPError(400, '会话名称需为 1～80 个字符。')

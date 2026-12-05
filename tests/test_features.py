@@ -47,6 +47,22 @@ class Features(unittest.TestCase):
                 self.assertLessEqual(sum(row['height'] for row in p),H)
                 r.render(p,Path(d)/'page.png')
 
+    def test_chinese_math_renders_as_distinct_glyphs_and_complete_fractions(self):
+        from vps.rich import formula
+        r = Renderer(DEFAULTS)
+        for char in ("水","空"):
+            im = formula(r"\text{" +char+"}",False,r.regular)
+            self.assertIsNotNone(im.getchannel("A").getbbox())
+        self.assertNotEqual(formula("水",False,r.regular).tobytes(),formula("空",False,r.regular).tobytes())
+        text = (r"\[\frac{\sin i}{\sin r}=\frac{n_{\text{水}}}{n_{\text{空}}}=\frac{v_{\text{空}}}{v_{\text{水}}}\]"
+                r"即 \(n_1\sin i=n_2\sin r\)。因为 \(n_{\text{水}}>n_{\text{空}}\)，所以 \(r<i\)。"
+                r"$$\frac{\text{路程}}{\text{时间}}$$")
+        runs = [run for page in r.paginate(text) for row in page for run in row["runs"]]
+        self.assertEqual(sum(style=="png" for style,value in runs),5)
+        self.assertFalse(any(style=="code" for style,value in runs))
+        with self.assertRaises(ValueError):
+            formula(r"\href{水}{空}",False,r.regular)
+
     def test_plot_expression_bounds_and_pagination(self):
         from vps.plot import expression,sample,plot
         self.assertEqual(expression("x^2+2*x")(3),15)

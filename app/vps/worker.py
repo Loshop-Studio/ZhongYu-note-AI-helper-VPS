@@ -310,6 +310,7 @@ class Worker:
                           WHERE folder=? AND status IN ('pending','ready')""", (folder,))
         children = {str(n["fileId"]): str(n.get("fileName") or "新对话") for n in items
                     if str(n.get("type")) == "0" and n.get("fileId") and str(n["fileId"]) not in ("0", folder)
+                    and not self.store.meta("disabled:"+str(n["fileId"]))
                     and not any(n.get(k) for k in ("isRecycleBin","isDeleted","wasDeleted","shared"))}
         first = not self.store.meta("children:" + folder)
         ignore = self.config["ignore_existing_on_first_run"]
@@ -346,10 +347,13 @@ class Worker:
                  if sessions.get(str(n.get("fileId")))}
         if dates:
             all_dates = all(dates.values())
-            latest = max(dates,key=lambda k:(dates[k] if all_dates else "",sessions[k]))
+            order = sorted(dates,key=lambda k:(dates[k] if all_dates else "",sessions[k]),reverse=True)
+            self.store.set_meta("folder_order",json.dumps(order))
+            latest = order[0]
             self.store.set_meta("active_session",sessions[latest])
             self.store.set_meta("current_folder",latest)
         else:
+            self.store.set_meta("folder_order","[]")
             self.store.set_meta("current_folder","")
         self.store.set_meta("last_poll", dt.datetime.now(dt.timezone.utc).isoformat())
         limit = self.config["max_jobs_per_poll"]

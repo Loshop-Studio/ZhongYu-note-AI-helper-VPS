@@ -4,6 +4,7 @@ pillow==13.0.0
 waitress==3.0.2
 markdown-it-py==4.3.0
 ziamath==0.13
+ziafont==0.11
 latex2mathml==3.81.1
 resvg-py==0.5.0
 tzdata==2026.6; sys_platform == 'win32'

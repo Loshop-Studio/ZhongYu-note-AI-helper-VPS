@@ -61,7 +61,8 @@ async function historyView() {
 function pager(page,size,total,kind){return `<div class="pagination"><span>第 ${page} 页 · 共 ${Math.max(1,Math.ceil(total/size))} 页</span><div class="actions"><button data-action="page" data-kind="${kind}" data-page="${page-1}" ${page<=1?'disabled':''}>← 上一页</button><button data-action="page" data-kind="${kind}" data-page="${page+1}" ${page*size>=total?'disabled':''}>下一页 →</button></div></div>`;}
 async function sessionsView() {
   const data=await api('/api/sessions?page='+state.sessionPage);
-  return `<div class="session-grid">${data.items.map(s=>`<section class="card session-card ${s.id===data.active_id?'current':''}"><div class="session-top"><span>会话 #${s.id}</span>${s.id===data.active_id?'<span class="pill">当前会话</span>':'<span>▱</span>'}</div><h2>${esc(s.title)}</h2><p class="hint">${s.turns} 轮问答 · 创建于 ${date(s.created)}</p><div class="actions"><button class="subtle" data-action="session-history" data-id="${s.id}">查看记录</button><button data-action="rename" data-id="${s.id}" data-title="${esc(s.title)}">重命名</button><button data-action="export" data-id="${s.id}">导出</button><button class="text-button" data-action="clear-context" data-id="${s.id}">清空模型记忆</button></div></section>`).join('')}</div>${pager(data.page,10,data.total,'sessions')}`;
+  if(!data.total)return empty('还没有会话','在平板的助手目录中新建一级文件夹即可开始。');
+  return `<div class="session-grid">${data.items.map(s=>`<section class="card session-card ${s.id===data.active_id?'current':''}"><div class="session-top"><span>会话 #${s.id}</span>${s.id===data.active_id?'<span class="pill">当前会话</span>':'<span>▱</span>'}</div><h2>${esc(s.title)}</h2><p class="hint">${s.turns} 轮问答 · 创建于 ${date(s.created)}</p><div class="actions"><button class="subtle" data-action="session-history" data-id="${s.id}">查看记录</button><button data-action="rename" data-id="${s.id}" data-title="${esc(s.title)}">重命名</button><button data-action="export" data-id="${s.id}">导出</button><button class="text-button" data-action="clear-context" data-id="${s.id}">清空模型记忆</button><button class="delete-session" data-action="delete-session" data-id="${s.id}" data-title="${esc(s.title)}">删除会话</button></div></section>`).join('')}</div>${pager(data.page,10,data.total,'sessions')}`;
 }
 const numericFields={poll_interval_seconds:['检查间隔（秒）',15,3600],max_jobs_per_poll:['每轮最多处理任务',1,20],max_attempts:['失败最多尝试次数',1,10],max_ai_requests_per_day:['每日模型请求上限',1,10000],daily_use_limit:['每日使用上限（条，含指令）',1,10000],max_tokens:['单次输出上限（token）',200,8192],request_timeout_seconds:['请求超时（秒）',10,300],history_turns:['带入模型的最近问答轮数',0,20],history_chars:['上下文字符上限',1000,30000],max_images:['每题最多图片数',1,3]};
 function field(key, value) {if(numericFields[key]){const [name,min,max]=numericFields[key];return `<label>${name}<input type="number" name="${key}" min="${min}" max="${max}" required value="${value}"></label>`;}return '';}
@@ -193,6 +194,13 @@ document.addEventListener('click',async e=>{
     else if(['edition','upgrade','purple','white'].includes(action))await extras(action);
     else if(action==='detail')await detail(id);
     else if(['rename','clear-context','password'].includes(action))editDialog(action,id,title);
+    else if(action==='delete-session'){
+      openModal('删除会话 #'+id,`<form class="dialog-form" id="delete-session" data-id="${id}">
+        <b>${esc(title)}</b><p>删除后台问答和记忆，取消待处理任务，无法在管理台撤销。已有备份和导出保留。</p>
+        <p>平板笔记保留，对应文件夹将停用。要继续提问，请新建文件夹。</p>
+        <div class="form-actions"><button type="button" data-action="close-modal" autofocus>取消</button>
+        <button class="delete-session" type="submit">确认删除</button></div></form>`);
+    }
     else if(action==='close-modal')$('#modal').close();
     else if(action==='session-history'){state.session=id;state.q='';state.page=1;location.hash='history';if(state.view==='history')await load();}
     else if(action==='clear-filter'){state.session='';state.page=1;await load();}
@@ -214,6 +222,13 @@ document.addEventListener('submit',async e=>{
       state.config=await api('/api/config',{changes,revision:state.config.revision});toast('助手设置已保存。');await load();
     }else if(form.id==='edition-form'){await api('/api/edition',{signature:fields.signature.trim()});$('#modal').close();await load();}
     else if(form.id==='credentials-form'){fields.page_vision=form.elements.page_vision.checked;state.config=await api('/api/credentials',{...fields,revision:state.config.revision});form.reset();toast('已保存，请在总览检查连接状态。');updateStatus(await api('/api/status'));await load();}
+    else if(form.id==='delete-session'){
+      const id=Number(form.dataset.id);
+      await api('/api/sessions',{action:'delete',id,confirm:true});
+      if(Number(state.session)===id){state.session='';state.page=1;}
+      state.sessionPage=1;$('#modal').close();toast('会话已删除。');
+      updateStatus(await api('/api/status'));await load();
+    }
     else if(form.id==='dialog-form'){
       const action=form.dataset.action,id=Number(form.dataset.id);
       if(action==='password'){if(fields.password!==fields.confirm)throw new Error('两次输入的新密码不一致。');const session=await api('/api/auth/password',fields);state.csrf=session.csrf;}
