@@ -45,7 +45,7 @@ def encode(cfg, prompt, urls, history, chat):
         return "/messages", dict(model=model, system=system, max_tokens=limit,
                                  messages=history+[dict(role="user",content=parts)])
     if protocol == "generateContent":
-        model = model.removeprefix("models/")
+        model = model[7:] if model.startswith("models/") else model
         if not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9._-]*",model):
             raise ValueError("invalid_model")
         turns = [dict(role="model" if h["role"]=="assistant" else "user",

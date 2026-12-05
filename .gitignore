@@ -54,3 +54,9 @@ data/
 worker.lock
 render-demo/
 artifacts/
+
+device.json
+device-lease.json
+registry.key
+devices.sqlite3*
+accounts.json

@@ -120,7 +120,7 @@ class Store(Archive):
 
     def pending(self, folder, limit):
         return self.db.execute(
-            "SELECT * FROM jobs WHERE folder=? AND status='pending' AND next_try<=? ORDER BY created,id LIMIT ?",
+            "SELECT * FROM jobs WHERE folder=? AND status='pending' AND next_try<=? ORDER BY created,rowid LIMIT ?",
             (folder, time.time(), limit)).fetchall()
 
     def start_attempt(self, job_id):

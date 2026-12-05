@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import tempfile
 import time
-from zoneinfo import ZoneInfo
+from .clock import ZoneInfo
 
 from .titles import placeholder, topic, reconcile
 from .channel import Channel, is_question
@@ -170,6 +170,18 @@ class Worker:
         apply_timezone(self.config)
         if not self.config["worker_enabled"]:
             return
+        snapshot=None
+        if self.config["page_vision"] and not job["attempts"]:
+            prev=self.store.db.execute("""SELECT e.question,e.metadata FROM exchanges e
+                JOIN jobs j ON j.id=e.job_id WHERE j.folder=? AND j.note_id=? AND e.outcome='success'
+                ORDER BY e.id DESC LIMIT 1""",(job["folder"],job["note_id"])).fetchone()
+            if prev:
+                meta=json.loads(prev["metadata"])
+                if job["question"] in (prev["question"],meta.get("input_title")) and meta.get("snapshot"):
+                    snapshot=channel.page_snapshot(job["note_id"],self.config["max_images"])
+                    if snapshot[1]==meta["snapshot"]:
+                        self.store.silence_job(job["id"])
+                        return
         if not self.store.reserve_use(self.day(), job["id"], self.config["daily_use_limit"]):
             self.store.silence_job(job["id"])
             return
@@ -200,10 +212,8 @@ class Worker:
                     job = self.store.begin_exchange(job, self.day(), self.config['model'])
                     urls, stamp = [], None
                     if self.config["page_vision"]:
-                        if placeholder(job["question"]):
-                            urls, stamp = channel.page_snapshot(job["note_id"], self.config["max_images"])
-                        else:
-                            urls = channel.images(job["note_id"], self.config["max_images"])
+                        urls,stamp = snapshot or channel.page_snapshot(job["note_id"],self.config["max_images"])
+                    input_title=job["question"]
                     self.store.exchange_images(job['id'], urls)
                     history = self.store.history(self.day(), self.config["history_turns"], self.config["history_chars"],
                                                  job['session_id'], job['context_epoch'], job['id'])
@@ -227,7 +237,9 @@ class Worker:
                         if generic and label:
                             job = dict(job, question=label, topic=True, rename_stamp=stamp if typed else None)
                     info = getattr(provider, 'last_metadata', {})
-                    metadata = info if isinstance(info, dict) else {}
+                    metadata = dict(info) if isinstance(info, dict) else {}
+                    if stamp and urls:
+                        metadata.update(snapshot=stamp,input_title=input_title)
             # Commit the generated answer before attempting any upload.
             illustration = None
             if remember:

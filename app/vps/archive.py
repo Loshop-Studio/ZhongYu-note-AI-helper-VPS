@@ -216,11 +216,13 @@ class Archive:
         session = self.active_session() if session_id is None else self.session(session_id)
         epoch = session['context_epoch'] if epoch is None else epoch
         cutoff = self.db.execute('SELECT id FROM exchanges WHERE job_id=?', (before_job,)).fetchone() if before_job else None
-        rows = self.db.execute('''SELECT question,answer FROM exchanges
+        rows = self.db.execute('''SELECT question,answer,metadata FROM exchanges
             WHERE session_id=? AND context_epoch=? AND outcome='success' AND id<?
             ORDER BY id DESC LIMIT ?''', (session['id'], epoch, cutoff[0] if cutoff else 9223372036854775807, turns)).fetchall()
         chosen, size = [], 0
         for row in rows:
+            transcribed = json.loads(row[2] or "{}").get("page_question","")
+            row = (row[0]+("\n"+transcribed if transcribed else ""),row[1])
             cost = len(row[0]) + len(row[1])
             if size + cost > chars:
                 break

@@ -26,11 +26,11 @@ class Renderer:
         regular = pick_font(config["font_regular"], [
             "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
             "/usr/share/fonts/opentype/unifont/unifont.otf",
-            "C:/Windows/Fonts/msyh.ttc",
+            "C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/msyh.ttf", "C:/Windows/Fonts/simsun.ttc",
         ])
         bold = pick_font(config["font_bold"], [
             "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
-            "C:/Windows/Fonts/msyhbd.ttc", regular,
+            "C:/Windows/Fonts/msyhbd.ttc", "C:/Windows/Fonts/msyhbd.ttf", regular,
         ])
         symbols = pick_font(config["font_symbols"], [
             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",

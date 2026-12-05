@@ -6,7 +6,7 @@ import hashlib
 import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from .clock import ZoneInfo, ZoneInfoNotFoundError
 
 
 from . import edition

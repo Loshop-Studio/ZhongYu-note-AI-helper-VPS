@@ -29,3 +29,5 @@ input:disabled,textarea:disabled{opacity:1;background:var(--paper);color:var(--m
 @media(max-width:480px){.model-field{grid-template-columns:minmax(0,1fr)}}
 
 button.delete-session{color:var(--red);border-color:currentColor}
+
+.serial,#account-name,.settings-section h2{overflow-wrap:anywhere}#account-name{display:block;margin-bottom:12px}

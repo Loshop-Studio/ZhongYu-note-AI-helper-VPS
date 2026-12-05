@@ -542,7 +542,7 @@ class TabletWriteTests(unittest.TestCase):
         for change in (dict(fileName="已改名"), dict(parentId="moved"), dict(shared=True),
                        dict(isRecycleBin=1), dict(fileUrl="changed"), dict(version=None)):
             with self.subTest(change=change):
-                self.notes[expected["fileId"]] = dict(expected, shared=False, version=0) | change
+                self.notes[expected["fileId"]] = {**dict(expected, shared=False, version=0), **change}
                 with self.assertRaises(zy_upload.zy_client.ZhongYuError):
                     zy_upload._publish_note(self.cli, expected)
         self.post.assert_not_called()

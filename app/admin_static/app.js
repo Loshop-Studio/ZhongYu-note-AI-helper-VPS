@@ -15,7 +15,7 @@ function toast(message, bad=false) { const el=$('#toast'); el.textContent=messag
 async function api(path, body) {
   const options={credentials:'same-origin', headers:{}};
   if (body !== undefined) { options.method='POST';options.headers={'Content-Type':'application/json','X-CSRF-Token':state.csrf};options.body=JSON.stringify(body); }
-  const response=await fetch(path,options);
+  const response=await fetch(prefix+path,options);
   const result=await response.json();
   if (!response.ok) { if(response.status===401 && !path.includes('/auth/'))showAuth();const error=new Error(result.error||'请求失败，请重试。');error.status=response.status;throw error; }
   return result;
@@ -24,6 +24,8 @@ function date(value) { if(!value)return '尚无记录'; const d=new Date(typeof 
 function bytes(n) { return n>1048576?(n/1048576).toFixed(1)+' MB':(n/1024).toFixed(1)+' KB'; }
 function empty(title,sub) {return `<div class="empty"><b>${esc(title)}</b>${esc(sub||'')}</div>`;}
 function phaseLabel(s) {
+  if(s.hub)return ['本机管理',''];
+  if(!s.needs_setup&&s.registration_pending)return ['请保存连接并等待联网','warn'];
   if(s.needs_setup)return ['待连接账号','warn'];
   const last=Date.parse(s.last_finished||s.last_started||'');
   if(!Number.isFinite(last)||Date.now()-last>Math.max(s.poll_seconds*2+180,300)*1000)return ['未收到近期心跳','warn'];
@@ -32,6 +34,7 @@ function phaseLabel(s) {
 }
 function updateStatus(s) { state.status=s;const [label,kind]=phaseLabel(s);$('#global-status').textContent=label;$('#global-status').className='pill '+kind; }
 function actions() {
+  if(['devices','accounts'].includes(state.view))return '<button data-action="refresh-users">刷新</button>';
   if(state.view==='overview')return `<button data-action="poll">↻ 立即检查</button><button class="primary" data-action="toggle-worker">${state.status?.enabled===false?'恢复处理':'暂停处理'}</button>`;
   if(state.view==='files')return '<button class="primary" data-action="backup">＋ 立即备份</button>';
   return '';
@@ -106,7 +109,7 @@ function connections(v){
   <ol><li>填入学校的中育 API、账号和密码，选择模型并保存密钥。首次保存会启动助手。</li>
   <li>等总览显示“运行正常”，在平板同步云笔记，打开 ${esc(c.control_subdir)}。</li>
   <li>必须先新建一级会话文件夹，助手根目录不接收问题和指令。在里面新建笔记，用标题提问，或键入、手写问题后保存并同步。再次同步后在同一文件夹查看回复。键入问题且保留默认标题时，识别成功会自动改名。可以试问“画出 y=x² 和 y=2x，解释它们的变化趋势”。</li></ol></details></section>
-  <form id="credentials-form" class="card settings-section"><h2>连接中育与模型</h2>
+  <form id="credentials-form" class="card settings-section"><h2>连接中育与模型</h2>${registration(v)}
   <p>${cr.bound?'历史已绑定学校和账号。密码或密钥留空即保留。':'首次成功连接后，历史将绑定此学校和账号。'}</p>
   <div class="form-grid">
   <label>中育 API 地址<input type="url" name="apiBase" required ${cr.bound?'readonly':''} value="${esc(cr.apiBase)}" placeholder="填写学校提供的完整地址"></label>
@@ -123,7 +126,7 @@ function connections(v){
   </div><div class="form-actions"><button class="primary" type="submit">${cr.password_set?'保存连接':'保存并启动'}</button></div></form>
   <section class="card settings-section"><h2>${v.tester?'永久测试版 · 开发功能已解锁':v.developer?'开发版':'分发版 · 高中知识点答疑'}</h2>
   <p>${v.developer?'可自定义提示词和次数。':'每天 10 次，北京时间零点重置。提示词固定。'} 问题与指令共用额度，超限静默跳过。</p>
-  <div class="actions">${v.developer?'':'<button data-action="edition">申请开发版</button>'}<button data-action="upgrade">检查更新</button>
+  <div class="actions">${v.developer?'':'<button data-action="edition">申请开发版</button>'}${prefix?'':'<button data-action="upgrade">检查更新</button>'}
   <button data-action="purple">紫色</button><button data-action="white">白色</button><label>自定义主题色 <input type="color" id="accent" value="${esc(localStorage.themeColor)}"></label></div><small>深浅模式跟随系统。</small></section>`;
 }
 async function extras(action){
@@ -145,10 +148,57 @@ async function settingsView() {
   return connections(v)+`<form id="settings-form"><section class="card settings-section"><h2>回答与配图</h2><div class="form-grid"><label class="toggle full"><input type="checkbox" name="auto_images" ${c.auto_images?'checked':''}>AI 自动搜图 · 向维基共享资源发送简短主题词，每条最多配 1 张</label><label class="toggle"><input type="checkbox" name="reply_images" ${c.reply_images?'checked':''}>允许加载指定网站的图片直链</label><label>可信图片域名（空格分隔）<input name="image_hosts" value="${esc(c.image_hosts)}"></label><label>思考强度<select name="thinking">${[['off','关闭'],['low','低'],['high','标准'],['max','最高']].map(([k,n])=>`<option value="${k}" ${c.thinking===k?'selected':''}>${n}</option>`).join('')}</select></label>${field('max_tokens',c.max_tokens)}${field('max_images',c.max_images)}<label class="toggle full"><input name="web_search" type="checkbox" ${c.web_search?'checked':''}>启用 /搜索（DeepSeek）</label><label class="full">回答风格与系统提示词（保存后对下一条问题生效）<textarea name="system_prompt" maxlength="12000" rows="4">${esc(c.system_prompt)}</textarea></label></div></section><section class="card settings-section"><h2>记忆与处理节奏</h2><p>上下文上限只影响发给模型的内容，不删除历史记录。</p><div class="form-grid">${['history_turns','history_chars','poll_interval_seconds','daily_use_limit','max_ai_requests_per_day'].map(k=>field(k,c[k])).join('')}</div><details class="details"><summary>高级配置：任务、笔记文件夹与渲染</summary><div class="form-grid">${['max_jobs_per_poll','max_attempts','request_timeout_seconds'].map(k=>field(k,c[k])).join('')}<label>时区<input name="timezone" required value="${esc(c.timezone)}"></label>${[['control_subdir','提问文件夹名称'],['control_dir','提问文件夹 ID'],['work_dir','父文件夹 ID'],['font_regular','正文字体路径（留空自动选择）'],['font_bold','粗体字体路径'],['font_symbols','符号字体路径']].map(([k,n])=>`<label>${n}<input name="${k}" value="${esc(c[k])}"></label>`).join('')}<label class="toggle"><input type="checkbox" name="create_folder" ${c.create_folder?'checked':''}>找不到文件夹时自动创建</label><label class="toggle"><input type="checkbox" name="ignore_existing_on_first_run" ${c.ignore_existing_on_first_run?'checked':''}>首次连接跳过旧笔记</label></div><p class="section-help">已绑定文件夹后，改名称不会改绑定；换文件夹时需要填写正确 ID，或清空 ID 后按名称查找。首次扫描选项不改变已登记任务。</p></details><div class="form-actions"><button class="primary" type="submit">保存助手设置</button></div></section></form>
 <section class="card settings-section"><h2>后台访问</h2><p>管理员密码独立于中育账号和模型密钥。</p><button data-action="password">修改管理员密码</button></section>`;
 }
-async function filesView(){const data=await api('/api/files');return `<div class="stack"><section class="card"><div class="card-header"><h2>会话导出</h2><small>Markdown · JSON</small></div>${data.exports.length?`<div class="table-scroll"><table class="file-table"><thead><tr><th>会话文件</th><th>导出时间</th><th>大小</th><th>下载</th></tr></thead><tbody>${data.exports.map(f=>`<tr><td>${esc(f.name.slice(0,48))}${f.name.length>48?'…':''}</td><td>${date(f.modified)}</td><td>${bytes(f.bytes)}</td><td><a href="/api/files/exports/${encodeURIComponent(f.name)}/conversation.md" download>Markdown ↗</a><a href="/api/files/exports/${encodeURIComponent(f.name)}/conversation.json" download>JSON ↗</a></td></tr>`).join('')}</tbody></table></div>`:empty('还没有导出文件','在「会话管理」中选择会话，点击导出。')}<p class="section-help">导出包含完整问答。图片保留原链接，尚未归档原图。</p></section><section class="card"><div class="card-header"><h2>数据库备份</h2><small>7 份日备份 · 4 份周备份</small></div>${data.backups.length?`<div class="table-scroll"><table class="file-table"><thead><tr><th>备份文件</th><th>生成时间</th><th>大小</th><th>下载</th></tr></thead><tbody>${data.backups.map(f=>`<tr><td>${esc(f.name)}</td><td>${date(f.modified)}</td><td>${bytes(f.bytes)}</td><td><a href="/api/files/backups/${encodeURIComponent(f.name)}" download>下载备份 ↗</a></td></tr>`).join('')}</tbody></table></div>`:empty('暂时没有备份','点击「立即备份」创建完整数据库快照。')}<p class="section-help">自动备份在服务运行时执行，手动备份不会自动删除。备份不包含外部账号配置文件。下载到其他设备，可避免备份与服务器一起丢失。</p></section></div>`;}
-const renderers={overview,history:historyView,sessions:sessionsView,settings:settingsView,files:filesView};
+async function filesView(){const data=await api('/api/files');return `<div class="stack"><section class="card"><div class="card-header"><h2>会话导出</h2><small>Markdown · JSON</small></div>${data.exports.length?`<div class="table-scroll"><table class="file-table"><thead><tr><th>会话文件</th><th>导出时间</th><th>大小</th><th>下载</th></tr></thead><tbody>${data.exports.map(f=>`<tr><td>${esc(f.name.slice(0,48))}${f.name.length>48?'…':''}</td><td>${date(f.modified)}</td><td>${bytes(f.bytes)}</td><td><a href="${prefix}/api/files/exports/${encodeURIComponent(f.name)}/conversation.md" download>Markdown ↗</a><a href="${prefix}/api/files/exports/${encodeURIComponent(f.name)}/conversation.json" download>JSON ↗</a></td></tr>`).join('')}</tbody></table></div>`:empty('还没有导出文件','在「会话管理」中选择会话，点击导出。')}<p class="section-help">导出包含完整问答。图片保留原链接，尚未归档原图。</p></section><section class="card"><div class="card-header"><h2>数据库备份</h2><small>7 份日备份 · 4 份周备份</small></div>${data.backups.length?`<div class="table-scroll"><table class="file-table"><thead><tr><th>备份文件</th><th>生成时间</th><th>大小</th><th>下载</th></tr></thead><tbody>${data.backups.map(f=>`<tr><td>${esc(f.name)}</td><td>${date(f.modified)}</td><td>${bytes(f.bytes)}</td><td><a href="${prefix}/api/files/backups/${encodeURIComponent(f.name)}" download>下载备份 ↗</a></td></tr>`).join('')}</tbody></table></div>`:empty('暂时没有备份','点击「立即备份」创建完整数据库快照。')}<p class="section-help">自动备份在服务运行时执行，手动备份不会自动删除。备份不包含外部账号配置文件。下载到其他设备，可避免备份与服务器一起丢失。</p></section></div>`;}
+const prefix = location.pathname.match(/^\/u\/[0-9a-f]{32}/)?.[0]||'';
+function navigation(s){
+  const nav=$('aside nav');
+  if(s.hub){
+    views.accounts=['本机账号','一体机','账号管理','各账号独立连接模型、保存历史和计算额度。'];
+    nav.innerHTML='<button class="nav" data-view="accounts">本机账号</button><button class="nav" data-action="password">管理员密码</button>';
+  }
+  if(s.account && !$('#account-name')){
+    const a=document.createElement('a');a.id='account-name';a.href='/';a.textContent='← 全部账号 · '+s.account;
+    $('#page-title').before(a);
+  }
+  if(s.operator && !views.devices){
+    views.devices=['联网用户','版本管理','联网用户','按随机编号授权，昵称可重复。通常 1 分钟内生效，再次同步时回报版本。'];
+    nav.insertAdjacentHTML('beforeend','<button class="nav" data-view="devices">联网用户</button>');
+  }
+}
+let devicePage=1,deviceQuery='';
+const versionName=dev=>dev?'开发版':'分发版';
+async function devices(){
+  const d=await api('/api/devices',{q:deviceQuery,page:devicePage});
+  return `<section class="stack"><form id="device-search" class="actions"><label>昵称或编号 <input name="q" value="${esc(deviceQuery)}"></label><button>查询</button></form>
+  <div>共 ${d.total} 个账号 · 用量和运行状态来自最近一次同步</div>
+  ${d.rows.map(r=>`<article class="card settings-section"><h2>${esc(r.name)} · ${versionName(r.dev)}</h2>
+  <p class="serial">${r.id} · ${esc(r.version)}</p><p>登记 ${date(r.first)} · 最近同步 ${date(r.seen)} · ${d.now-r.seen>180?'离线':({processing:'处理中',idle:'空闲',error:'异常',paused:'暂停'})[r.phase]||'待检查'} · 用量 ${r.uses}/${r.quota}</p>
+  <p>客户端上报 ${versionName(r.active)} ${r.dev!==r.active?'· 等待同步':''}</p>
+  <button data-action="set-version" data-id="${r.id}" data-dev="${r.dev?0:1}">切换为${versionName(!r.dev)}</button></article>`).join('')}
+  <div class="actions"><button data-action="device-page" data-page="${devicePage-1}" ${devicePage===1?'disabled':''}>上一页</button>${devicePage}<button data-action="device-page" data-page="${devicePage+1}" ${devicePage*50>=d.total?'disabled':''}>下一页</button></div></section>`;
+}
+async function accounts(){
+  const {rows}=await api('/api/accounts',{});
+  return `<section class="stack"><form id="add-account" class="card settings-section"><h2>添加中育账号</h2><div class="actions"><label>昵称 <input name="name" required maxlength="32" placeholder="请使用代号"></label><button class="primary">添加账号</button></div></form>
+  ${rows.map(r=>{
+    const btn=(action,label)=>`<button data-action="account" data-id="${r.id}" data-kind="${action}" data-title="${esc(r.name)}">${label}</button>`;
+    const s=r.status;
+    return `<article class="card settings-section"><h2>${esc(r.name)} · ${r.archived?'已归档':r.error?'数据异常':phaseLabel(s)[0]}</h2>
+      ${s?`<p>${esc(s.model)} · ${versionName(r.dev)} · 今日 ${s.daily_uses} / ${s.daily_use_limit} · 历史 ${s.history_count} 条</p>`:''}
+      ${r.device?`<p class="serial">联网编号 ${r.device}</p>`:''}
+      <div class="actions">${r.archived?btn('restore','恢复账号'):`<a href="/u/${r.id}/">进入管理 →</a>${s&&!s.needs_setup?(s.enabled?btn('pause','暂停'):btn('resume','恢复运行')):''}${btn('rename','改名')+btn('archive','归档')}`}</div></article>`;
+  }).join('')}</section>`;
+}
+function registration(v){
+  if(v.offline)return '';
+  const r=v.registration;
+  return `<label>联网昵称<input name="nickname" maxlength="32" value="${esc(state.status?.account||r.name)}" ${prefix?'readonly':''} placeholder="留空自动生成"></label>
+  <p class="serial">保存连接即向 zyai.spacy.top 登记。同步昵称、随机编号、软件和授权版本、运行状态及当日用量和上限。请用代号。账密、密钥和问答不发给授权中心。</p>
+  <p class="serial">${r.device?'编号 '+r.device+' · '+(r.synced?'最近同步 '+date(r.synced):'等待联网，失败自动重试'):'首次联网成功后即可使用。可把编号发给管理员切换版本。'}</p>`;
+}
+const renderers={accounts,devices,overview,history:historyView,sessions:sessionsView,settings:settingsView,files:filesView};
 async function load(view=state.view) {
-  if(!views[view])view='overview';state.view=view;const seq=++state.seq;
+  if(state.status?.hub)view='accounts';else if(!views[view])view='overview';state.view=view;const seq=++state.seq;
   const [name,kicker,title,subtitle]=views[view];$('#breadcrumb').textContent=name;$('#page-kicker').textContent=kicker;$('#page-title').textContent=title;$('#page-subtitle').textContent=subtitle;
   document.querySelectorAll('[data-view]').forEach(el=>el.classList.toggle('active',el.dataset.view===view));$('#page-actions').innerHTML=actions();$('#content').innerHTML='<div class="loading">正在读取…</div>';
   try{const html=await renderers[view]();if(seq!==state.seq)return;$('#content').innerHTML=html;
@@ -159,7 +209,7 @@ async function load(view=state.view) {
     }$('#page-actions').innerHTML=actions();}catch(e){if(seq===state.seq)$('#content').innerHTML=empty('暂时无法读取',e.message);toast(e.message,true);}
 }
 function showAuth(){state.csrf='';$('#app').hidden=true;$('#auth').hidden=false;$('#modal').close();if(!activation){$('#confirm-label').hidden=true;$('#login-form input[name=confirm]').required=false;$('#login-title').textContent='登录管理后台';$('#login-description').textContent='使用管理员密码，进入你的学习工作台。';$('#password-label').textContent='管理员密码';$('#login-submit').textContent='进入管理台 →';}}
-async function enter(session){state.csrf=session.csrf;$('#auth').hidden=true;$('#app').hidden=false;const s=await api('/api/status');updateStatus(s);await load(s.needs_setup?'settings':views[location.hash.slice(1)]?location.hash.slice(1):'overview');}
+async function enter(session){state.csrf=session.csrf;$('#auth').hidden=true;$('#app').hidden=false;const s=await api('/api/status');updateStatus(s);navigation(s);await load((s.needs_setup||s.registration_pending)?'settings':views[location.hash.slice(1)]?location.hash.slice(1):'overview');}
 function openModal(title,html){$('#modal-title').textContent=title;$('#modal-body').innerHTML=html;$('#modal').showModal();}
 async function detail(id){const r=await api('/api/history/'+id);const sources=Array.isArray(r.metadata.sources)?r.metadata.sources:[];openModal('问答记录 #'+r.id,`<div class="record-meta">会话 #${r.session_id} · ${esc(r.day)} · ${esc(r.model||'旧版导入')}</div><div class="qa-block"><span>你的提问</span><pre>${esc(r.question)}</pre></div><div class="qa-block answer"><span>AI 回答</span><pre>${esc(r.answer||'尚未生成')}</pre></div>${sources.length?`<div class="sources">搜索来源：${sources.map(s=>{let u;try{u=new URL(s.url);}catch{return esc(s.title);}return ['http:','https:'].includes(u.protocol)?`<div><a href="${esc(u.href)}" target="_blank" rel="noopener noreferrer">${esc(s.title||s.url)} ↗</a></div>`:esc(s.title);}).join('')}</div>`:''}<p class="hint">${r.images.length?'此题包含 '+r.images.length+' 张图片，历史仅记录原链接。':''} ${r.metadata.usage?.total_tokens?'模型用量：'+Number(r.metadata.usage.total_tokens)+' token':''}</p><div class="form-actions"><button data-action="copy-answer" data-id="${r.id}">复制回答</button><button class="primary" data-action="export" data-id="${r.session_id}">导出此会话</button></div>`);
   const target=$('.answer pre');
@@ -207,6 +257,14 @@ document.addEventListener('click',async e=>{
     else if(action==='export'){await api('/api/exports',{session_id:Number(id)});$('#modal').close();toast('导出完成，可直接下载。');if(state.view==='files')await load();else location.hash='files';}
     else if(action==='backup'){await api('/api/backups',{});toast('备份完成，已校验数据库完整性。');await load();}
     else if(action==='toggle-worker'){await api('/api/control',{action:state.status.enabled?'pause':'resume'});toast(state.status.enabled?'已请求暂停，当前任务会先完成。':'已恢复处理。');await load();}
+    else if(action==='refresh-users')await load();
+    else if(action==='set-version'){await api('/api/devices',{id,dev:button.dataset.dev==='1'});toast('已保存，等待客户端同步。');await load();}
+    else if(action==='device-page'){devicePage=Number(page);await load();}
+    else if(action==='account'){
+      const name=kind==='rename'?prompt('新昵称',title):'';
+      if(name===null||kind==='archive'&&!confirm('暂停并归档 '+title+'？账号和历史会保留，可随时恢复。'))return;
+      await api('/api/accounts',{action:kind,id,name});await load();
+    }
     else if(action==='poll'){await api('/api/control',{action:'poll'});toast('已通知后台检查新任务；暂停状态下不会处理任务。');}
     else if(action==='page'){if(kind==='history')state.page=Number(page);else state.sessionPage=Number(page);await load();}
     else if(action==='copy-answer'){const r=await api('/api/history/'+id);await navigator.clipboard.writeText(r.answer||'');toast('回答已复制。');}
@@ -216,7 +274,9 @@ document.addEventListener('submit',async e=>{
   const form=e.target;if(form.id==='login-form')return;e.preventDefault();const submit=form.querySelector('[type="submit"]')||form.querySelector('button');if(submit)submit.disabled=true;
   try{
     const fields=Object.fromEntries(new FormData(form));
-    if(form.id==='history-search'){state.q=fields.q;state.page=1;await load();}
+    if(form.id==='device-search'){devicePage=1;deviceQuery=fields.q;await load();}
+    else if(form.id==='add-account'){const r=await api('/api/accounts',{...fields,action:'add'});location.href='/u/'+r.id+'/#settings';}
+    else if(form.id==='history-search'){state.q=fields.q;state.page=1;await load();}
     else if(form.id==='settings-form'){
       const changes={};for(const el of form.elements){if(!el.name||el.disabled)continue;changes[el.name]=el.type==='checkbox'?el.checked:el.type==='number'?Number(el.value):el.value;}
       state.config=await api('/api/config',{changes,revision:state.config.revision});toast('助手设置已保存。');await load();

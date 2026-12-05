@@ -189,6 +189,10 @@ class QuestionTitles(Base):
         self.assertEqual(self.store.db.execute("SELECT count(*) FROM daily_uses").fetchone()[0],1)
         self.item["version"]=3
         self.worker().cycle()
+        self.assertEqual(len(self.channel.uploads),1)  # metadata-only sync
+        self.item["version"]=4
+        self.channel.page_snapshot=lambda *_:(self.channel.urls,"new body fingerprint")
+        self.worker().cycle()
         self.assertEqual(len(self.channel.uploads),2)
 
     def test_user_rename_or_edit_wins(self):

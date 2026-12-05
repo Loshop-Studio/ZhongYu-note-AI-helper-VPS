@@ -14,7 +14,8 @@ import sqlite3
 import time
 from http.cookies import SimpleCookie
 from urllib.parse import parse_qs, urlsplit
-from zoneinfo import ZoneInfo
+from .clock import ZoneInfo
+from . import registry
 
 from .archive import backup_database
 from .settings import (ConfigError, atomic_json, config_revision, configuration_lock,
@@ -204,13 +205,16 @@ class AdminApp:
             identity['deepseek_key_set'] = False
         with self.store() as store:
             identity['bound'] = bool(store.meta('account'))
-        return {'providers': PROVIDERS, 'tester': edition.developer(self.data_dir) and edition.grant(self.data_dir).get('code','').startswith('ZYT1-'),
+        return {'registration': registry.info(self.data_dir), 'offline': edition.offline(self.data_dir),
+                'providers': PROVIDERS, 'tester': edition.developer(self.data_dir) and edition.grant(self.data_dir).get('code','').startswith('ZYT1-'),
                 'developer': edition.developer(self.data_dir), 'config': config, 'revision': config_revision(config), 'credentials': identity}
 
     def status(self):
         config = load_config(self.data_dir)
         with self.store() as store:
-            return {'needs_setup': not (self.data_dir / 'zy_credentials.json').exists(), 'enabled': config['worker_enabled'], 'phase': store.meta('worker_phase', 'unknown'),
+            return {'operator': registry.operator(self.data_dir),
+                    'registration_pending': not (edition.offline(self.data_dir) or registry.verified(self.data_dir)),
+                    'needs_setup': not (self.data_dir / 'zy_credentials.json').exists(), 'enabled': config['worker_enabled'], 'phase': store.meta('worker_phase', 'unknown'),
                     'last_poll': store.meta('last_poll'), 'last_started': store.meta('cycle_started'),
                     'last_finished': store.meta('cycle_finished'), 'last_error': store.meta('last_error', ''),
                     'jobs': store.counts(), 'active_session': dict(store.current_folder_session()),
@@ -273,12 +277,18 @@ class AdminApp:
             file = self.data_dir / 'exports' / parts[4] / parts[5]
         else:
             raise HTTPError(404, '文件不存在。')
-        if not file.is_file() or file.is_symlink() or not file.resolve().is_relative_to(self.data_dir / parts[3]):
+        if not file.is_file() or file.is_symlink() or (self.data_dir / parts[3]) not in file.resolve().parents:
             raise HTTPError(404, '文件不存在。')
         name = file.name if parts[3] == 'backups' else parts[4] + file.suffix
         return file, [('Content-Disposition', f'attachment; filename="{name}"')]
 
     def mutate(self, path, body, session):
+        if path == '/api/devices':
+            result = registry.manage(self.data_dir,body)
+            if "id" in body:
+                with self.auth() as db:
+                    self.audit(db,'device:'+body["id"]+':'+str(body["dev"]))
+            return result, []
         if path == '/api/auth/logout':
             with self.auth() as db:
                 db.execute('DELETE FROM sessions WHERE token=?', (session['token'],))
@@ -382,7 +392,7 @@ class AdminApp:
         else:
             raise HTTPError(404, '接口不存在。')
         with self.auth() as db:
-            self.audit(db, path.removeprefix('/api/') + ':' + str(body.get('action', 'save'))[:30])
+            self.audit(db, path[5:] + ':' + str(body.get('action', 'save'))[:30])
         return result, []
 
     def save_credentials(self, body):
@@ -449,6 +459,8 @@ class AdminApp:
                     os.fsync(stream.fileno())
                 os.replace(temporary, self.data_dir / 'deepseek_key.txt')
             save_config(self.data_dir, config)
+            if not edition.offline(self.data_dir) and "nickname" in body:
+                registry.setup(self.data_dir,str(body["nickname"]))
         return self.config_view()
 
     def __call__(self, env, start_response):
@@ -465,7 +477,11 @@ class AdminApp:
             if method not in ('GET', 'POST'):
                 raise HTTPError(405, '请求方法不支持。')
             query = {k: v[0] for k, v in parse_qs(env.get('QUERY_STRING', ''), max_num_fields=20).items()}
-            if method == 'POST':
+            if method == 'POST' and path == '/api/device-sync' and registry.operator(self.data_dir):
+                if env.get('HTTP_ORIGIN'):
+                    raise HTTPError(403, '不接受浏览器登记。')
+                result = registry.receive(self.data_dir,env.get('HTTP_X_ZY_DEVICE',''),self.body(env))
+            elif method == 'POST':
                 if env.get('HTTP_ORIGIN') != self.origin:
                     raise HTTPError(403, '来源校验失败，请从后台页面发起操作。')
                 body = self.body(env)

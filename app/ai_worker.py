@@ -62,7 +62,7 @@ def clean_scratch(data_dir):
             shutil.rmtree(path)
 
 
-def main(argv=None):
+def main(argv=None, parent_stop=None):
     parser = argparse.ArgumentParser(description="中育云笔记 AI 助手（Linux VPS，无桌面控制）")
     parser.add_argument("--data-dir", default=os.environ.get("ZY_DATA_DIR", "~/.local/share/zhongyu-ai"))
     modes = parser.add_mutually_exclusive_group()
@@ -137,14 +137,24 @@ def main(argv=None):
                 check(data_dir, config)
                 return 0
             from vps.worker import Worker, error_code
-            stop = threading.Event()
+            stop = parent_stop or threading.Event()
             for sig in (signal.SIGTERM, signal.SIGINT):
                 signal.signal(sig, lambda *_: stop.set())
             clean_scratch(data_dir)
             store = Store(data_dir / "worker.sqlite3")
             try:
                 worker = Worker(data_dir, store, stop)
+                from vps import registry, edition
+                threading.Thread(target=registry.pulse,args=(data_dir,stop),daemon=True).start()
                 while not stop.is_set():
+                    if not edition.offline(data_dir) and not registry.verified(data_dir):
+                        store.set_meta('worker_phase','paused')
+                        store.set_meta('last_error','')
+                        store.set_meta('cycle_finished',datetime_module.datetime.now(datetime_module.timezone.utc).isoformat())
+                        if args.once:
+                            return 1
+                        stop.wait(5)
+                        continue
                     started = time.monotonic()
                     failed = False
                     cycle_error = ''

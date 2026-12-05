@@ -48,7 +48,10 @@ def fetch(url, hosts, size=(W, 880)):
 
 def formula(expr, display, face=None):
     import ziamath
-    import resvg_py
+    try:
+        import resvg_py
+    except ImportError:
+        from . import legacy_math as resvg_py
     if len(expr) > 1500 or re.search(r"\\(?:def|newcommand|renewcommand|href|include|color|style|hspace|vspace|rule|kern)", expr):
         raise ValueError()
     from .math_cjk import CJK, MixedLatex
@@ -87,6 +90,10 @@ def diagram(renderer, content):
 
 
 def layout(renderer, source):
+    head, notice, tail = source.partition("（本次达到输出上限")
+    if notice:
+        from .provider import trim_formula
+        source = trim_formula(head).rstrip()+"\n\n"+notice+tail
     pages, row, formulas = [[]], [], {}
     width = used = pictures = 0
     height = LINE_HEIGHT

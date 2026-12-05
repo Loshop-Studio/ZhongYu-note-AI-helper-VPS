@@ -38,9 +38,18 @@ def valid(code, signature):
         return False
 
 
-def developer(data):
+def offline(data):
     obj = grant(data)
     return bool(isinstance(obj, dict) and obj.get("signature") and valid(obj.get("code"), obj["signature"]))
+
+
+def developer(data):
+    if offline(data):
+        return True
+    import time
+    from .registry import verified
+    lease = verified(data)
+    return bool(lease.get("dev") and lease["expires"] > time.time())
 
 
 def request(data, signature=None):

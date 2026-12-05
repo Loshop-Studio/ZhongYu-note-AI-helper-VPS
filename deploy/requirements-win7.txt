@@ -1,0 +1,11 @@
+# Dedicated Win32 Python 3.8 environment only.
+# Then install the pure Python packages with:
+# python -m pip install --no-deps --ignore-requires-python waitress==3.0.2 ziamath==0.13 ziafont==0.11 latex2mathml==3.78.1
+# Run deploy/build-hub.ps1 -Legacy -Python <path> -Compiler <iscc.exe>
+pyinstaller==5.13.2
+pillow==10.4.0
+pycryptodome==3.23.0
+markdown-it-py==3.0.0
+backports.zoneinfo==0.2.1
+tzdata==2026.6
+aggdraw==1.3.15
