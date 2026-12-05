@@ -64,7 +64,9 @@ class ArchiveTests(Base):
         self.provider.answer.side_effect = ProviderError('network_error')
         self.worker().cycle()
         original = self.store.active_session()['id']
-        self.store.session_action('new', '其他会话')
+        folders = {"root":[dict(fileId=i,type=0,fileName=i) for i in ("inbox","other")],
+                   "other":[],"inbox":self.channel.notes}
+        self.channel.children=folders.__getitem__
         self.provider.answer.side_effect = None
         with self.store.db:
             self.store.db.execute('UPDATE jobs SET next_try=0')
@@ -86,7 +88,8 @@ class ArchiveTests(Base):
         self.assertEqual(len(self.store.search_history('问题1')), 1)
 
     def test_receipt_survives_crash_before_outbox_commit(self):
-        item = note(1, '/新对话 重试测试')
+        self.worker().cycle()
+        item = note(1, '/清空记忆')
         self.store.discover('inbox', [item], False)
         key = job_key('inbox', item)
         answer = self.worker().command(item['fileName'], key)
@@ -94,6 +97,7 @@ class ArchiveTests(Base):
         self.channel.notes = [item]
         self.worker().cycle()
         self.assertEqual(len(self.store.sessions()), 2)
+        self.assertEqual(self.store.active_session()['context_epoch'],1)
         self.assertIn(answer, self.channel.uploads[0][1])
         self.provider.answer.assert_not_called()
 

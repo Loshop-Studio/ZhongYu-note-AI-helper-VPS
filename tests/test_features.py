@@ -79,6 +79,7 @@ class Features(unittest.TestCase):
 class Folders(Base):
     def test_new_folders_after_initial_scan_are_independent_after_restart(self):
         update_config(self.data,dict(ignore_existing_on_first_run=True))
+        self.channel.resolve=lambda config:"inbox"
         folders={"inbox":[]}
         self.channel.children=folders.__getitem__
         self.channel.rename_folder=Mock()
@@ -95,3 +96,82 @@ class Folders(Base):
         self.assertEqual(self.provider.answer.call_args.args[2][-1]["content"],"回答a")
         self.assertNotEqual(self.store.meta("session:a"),self.store.meta("session:b"))
         self.assertEqual(self.store.db.execute("SELECT count(*) FROM daily_uses").fetchone()[0],3)
+
+    def test_root_is_silent_and_latest_means_newest_folder_not_last_question(self):
+        folders = {"root":[note(99),note(88,"/状态"),
+                           dict(fileId="b",type=0,createTime="2026-12-05"),
+                           dict(fileId="a",type=0,createTime="2026-12-02")],
+                   "b":[],"a":[]}
+        self.channel.children=folders.__getitem__
+        self.store.discover("root",[note(99)],False)
+        task=self.store.pending("root",1)[0]
+        self.store.ready(task,[["old reply"]])
+        self.worker().cycle()
+        self.assertEqual(self.channel.uploads,[])
+        self.assertEqual(self.store.db.execute("SELECT count(*) FROM daily_uses").fetchone()[0],0)
+        folders["a"].append(note(3))
+        self.worker().cycle()
+        self.assertEqual(self.store.current_folder_session()["id"],int(self.store.meta("session:b")))
+        self.assertEqual(self.store.get_exchange(1)["session_id"],int(self.store.meta("session:a")))
+        folders["root"]=[folders["root"][-1]]
+        self.worker().cycle()
+        self.assertEqual(self.store.current_folder_session()["id"],int(self.store.meta("session:a")))
+
+
+class QuestionTitles(Base):
+    def setUp(self):
+        super().setUp()
+        self.item=dict(note(4,"新建笔记（2）"),version=1,parentId="inbox",shared=False)
+        self.channel.notes=[self.item]
+        self.channel.urls=["https://example.invalid/screenshot.png"]
+        self.provider.answer.return_value="提问标题：为什么会发生折射\n折射是……"
+        self.lose_ack=False
+        def rename(folder,original,title):
+            self.item.update(fileName=title,version=2,updateTime="2")
+            if self.lose_ack:raise TimeoutError()
+            return dict(self.item)
+        self.channel.rename_question=Mock(side_effect=rename)
+
+    def test_rename_once_lost_response_and_restart_then_body_edit(self):
+        self.lose_ack=True
+        self.worker().cycle()
+        self.restart()
+        self.worker().cycle()
+        self.channel.rename_question.assert_called_once()
+        self.assertEqual([title for title,_ in self.channel.uploads],["AI回复-为什么会发生折射"])
+        self.assertIn("折射是……",self.channel.uploads[0][1])
+        self.assertEqual(self.store.get_exchange(1)["question"],self.item["fileName"])
+        self.assertEqual(self.store.db.execute("SELECT count(*) FROM daily_uses").fetchone()[0],1)
+        self.item["version"]=3
+        self.worker().cycle()
+        self.assertEqual(len(self.channel.uploads),2)
+
+    def test_user_rename_or_edit_wins(self):
+        def answer(*args,**kwargs):
+            self.item.update(version=2)
+            return "提问标题：折射现象\n回答"
+        self.provider.answer.side_effect=answer
+        self.worker().cycle()
+        self.channel.rename_question.assert_not_called()
+
+    def test_no_rename_without_clear_typed_question(self):
+        for i,label in enumerate(("主题：手写内容","提问标题：空白","看不清","提问标题：未命名笔记")):
+            self.item["version"]=i
+            self.provider.answer.return_value=label+"\n说明"
+            self.worker().cycle()
+        self.item["fileName"]="笔记里的折射现象"
+        self.provider.answer.return_value="提问标题：折射\n说明"
+        self.worker().cycle()
+        self.channel.rename_question.assert_not_called()
+
+    def test_source_index_preserves_resources_and_location(self):
+        from vps.channel import Channel
+        c=Channel.__new__(Channel)
+        c.cli=Mock()
+        original=dict(self.item,fileUrl="original-url")
+        updated=dict(original,fileName="折射",version=2)
+        c.children=Mock(return_value=[updated])
+        with patch("zy_upload._write_index") as write:
+            self.assertEqual(c.rename_question("inbox",original,"折射"),updated)
+            write.assert_called_once_with(c.cli,dict(fileId="n4",fileUrl="original-url",
+                                          parentId="inbox",type="12",fileName="折射"))

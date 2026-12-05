@@ -103,6 +103,10 @@ class Archive:
     def active_session(self):
         return self.db.execute('SELECT * FROM sessions WHERE id=?', (int(self.meta('active_session')),)).fetchone()
 
+    def current_folder_session(self):
+        sub = self.meta("current_folder")
+        return self.session(int(self.meta("session:"+sub))) if sub else {"id":None,"title":"请先在平板新建会话文件夹"}
+
     def session(self, number):
         row = self.db.execute('SELECT * FROM sessions WHERE id=?', (number,)).fetchone()
         if row is None:
@@ -112,7 +116,7 @@ class Archive:
     def sessions(self, page=1):
         return self.db.execute('''SELECT s.*,count(e.id) AS turns FROM sessions s
             LEFT JOIN exchanges e ON e.session_id=s.id GROUP BY s.id
-            ORDER BY s.id DESC LIMIT 10 OFFSET ?''', ((page - 1) * 10,)).fetchall()
+            ORDER BY (s.id=?) DESC,s.id DESC LIMIT 10 OFFSET ?''', (self.current_folder_session()['id'],(page - 1) * 10)).fetchall()
 
     def session_action(self, action, value=None, job_id=None):
         """Receipt and mutation are atomic: a crash before reply upload cannot repeat it."""
@@ -135,7 +139,7 @@ class Archive:
                 self.db.execute('UPDATE meta SET value=? WHERE key=?', (str(row['id']), 'active_session'))
                 answer = f"已切换到会话 {row['id']}：{row['title']}。"
             elif action == 'clear':
-                row = self.active_session()
+                row = self.session(int(value)) if value else self.active_session()
                 self.db.execute('UPDATE sessions SET context_epoch=context_epoch+1 WHERE id=?', (row['id'],))
                 answer = f"已清空会话 {row['id']} 的模型记忆，历史记录仍保留，可查询和导出。"
             else:

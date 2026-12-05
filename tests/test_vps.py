@@ -39,9 +39,14 @@ class FakeChannel:
         self.urls = []
 
     def resolve(self, config):
-        return "inbox"
+        return "root"
+
+    def page_snapshot(self,note_id,limit):
+        return self.images(note_id,limit),"stamp"
 
     def children(self, folder):
+        if folder=="root":
+            return [dict(fileId="inbox",fileName="学习",type=0)]
         assert folder == "inbox"
         return list(self.notes)
 

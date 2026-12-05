@@ -1,4 +1,5 @@
 """Reuse the upstream ZhongYu protocol, but never scan the root as a task inbox."""
+import hashlib
 import json
 import uuid
 from urllib.parse import urlsplit
@@ -56,7 +57,7 @@ class Channel:
         items = self.children(parent)
         row = next((n for n in items if str(n.get("fileId")) == folder), None)
         if not row or row.get("fileName") != original:
-            return  # A manual rename or a previous successful write wins.
+            return row.get('fileName') if row else None  # Retain a manual rename.
         payload = dict(parentId=parent, fileId=folder, fileName=original, type="0",
                        fileUrl=row.get("fileUrl") or "")
         zy_upload._check_index(items, payload)
@@ -68,10 +69,31 @@ class Channel:
         payload["fileName"] = candidate
         zy_upload._write_index(self.cli, payload)
         zy_upload._check_index(self.children(parent), payload)
+        return candidate
+
+    def rename_question(self, folder, note, title):
+        payload = dict(fileId=note["fileId"], parentId=folder, type="12",
+                       fileUrl=note.get("fileUrl") or "", fileName=note["fileName"])
+        zy_upload._check_index([note], payload)
+        payload["fileName"] = title
+        zy_upload._write_index(self.cli,payload)
+        return zy_upload._check_index(self.children(folder),payload)
+
+    def page_snapshot(self, note_id, limit):
+        resources = self.cli.get_resources(note_id)
+        content = sorted(tuple(str(row.get(k) or "") for k in
+                               ("id","pageIndex","resourceType","md5","ossImageUrl"))
+                         for row in resources if not row.get("wasDeleted"))
+        stamp = hashlib.sha256(json.dumps(content).encode()).hexdigest() if content else None
+        return self.resource_images(resources, limit), stamp
 
     def images(self, note_id, limit):
+        return self.resource_images(self.cli.get_resources(note_id),limit)
+
+    @staticmethod
+    def resource_images(resources, limit):
         found = []
-        for resource in self.cli.get_resources(note_id):
+        for resource in resources:
             if resource.get("wasDeleted"):
                 continue
             url = str(resource.get("ossImageUrl") or "").strip()

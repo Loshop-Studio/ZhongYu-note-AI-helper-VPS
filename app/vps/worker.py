@@ -9,6 +9,7 @@ import tempfile
 import time
 from zoneinfo import ZoneInfo
 
+from .titles import placeholder, topic, reconcile
 from .channel import Channel, is_question
 from .provider import DeepSeek, ProviderError, DailyLimit
 from .render import Renderer
@@ -18,14 +19,12 @@ from .settings import atomic_json, load_config, load_credentials, load_key, upda
 LOG = logging.getLogger("zhongyu.ai")
 HELP = """中育云笔记 AI 助手
 
-在本文件夹新建笔记，把问题写在标题中；图片题请在笔记中附图。
+在助手目录新建一级会话文件夹，进入后新建笔记提问。回复保存在同一文件夹。
 分发版每日 10 次，开发版可设置（含指令），超额消息静默跳过，零点恢复额度。
 视觉模型可识别同步页面上的手写和文字。新建子文件夹开启独立对话。
 
 /搜索 问题：搜索网页后整理回答，并列出来源
-/新对话 名称：创建并切换会话
 /会话列表：列出会话，后接页码可翻页
-/切换会话 编号：恢复指定会话
 /清空记忆：重置当前会话上下文，保留历史
 /历史 关键词：检索历史；/历史翻页 页码 关键词 可翻页
 /查看历史 编号：查看一轮完整问答
@@ -76,19 +75,20 @@ class Worker:
     def update(self, field, value):
         self.config = update_config(self.data_dir, {field: value})
 
-    def command(self, question, job_id=None):
+    def command(self, question, job_id=None, session=None):
         word = question.strip().replace("／", "/", 1)
         if word in ("帮助", "/帮助", "/help"):
             return HELP
         if word == "/清空记忆":
-            return self.store.session_action('clear', job_id=job_id)
+            return self.store.session_action('clear', session, job_id=job_id)
         if word in ("/状态", "/仪表盘"):
+            current = self.store.session(int(session)) if session else self.store.active_session()
             return (f"AI 助手运行中\n模型：{self.config['model']}\n"
                     f"轮询间隔：{self.config['poll_interval_seconds']} 秒\n"
                     f"每日使用上限：{self.config['daily_use_limit']} 次（含指令）\n"
                     f"输出上限：{self.config['max_tokens']} token\n"
                     f"搜索：{'开启' if self.config['web_search'] else '关闭'}\n"
-                    f"当前会话：{self.store.active_session()['id']} · {self.store.active_session()['title']}\n"
+                    f"当前会话：{current['id']} · {current['title']}\n"
                     f"任务统计：{json.dumps(self.store.counts(), ensure_ascii=False)}")
         if word in ("/余额", "/DeepSeek余额"):
             return self.provider().balance()
@@ -109,7 +109,7 @@ class Worker:
                     rows = self.store.sessions(page)
                     return (f'会话列表 · 第 {page} 页（每页最多 10 条）\n' + '\n'.join(
                         f"{r['id']} · {r['title']} · {r['turns']} 轮" for r in rows)
-                        + '\n用 /切换会话 编号 继续对话；/会话列表 页码 翻页。') if rows else '本页没有会话。'
+                        + '\n回到对应文件夹继续对话。/会话列表 页码 翻页。') if rows else '本页没有会话。'
                 if fields[0] in ('/历史', '/历史翻页'):
                     page = 1
                     if fields[0] == '/历史翻页':
@@ -183,10 +183,10 @@ class Worker:
         try:
             question = job["question"].strip() or "请识别笔记中的问题并讲解相关知识点。"
             child = self.store.meta("session:" + job["folder"])
-            if child and question.replace("／", "/", 1).split()[0] in ("/清空记忆","/切换会话","/新对话","/状态","/仪表盘"):
-                answer = f"当前文件夹对应独立会话 {child}。新建子文件夹即可开启新对话。"
+            if child and question.replace("／", "/", 1).split()[0] in ("/切换会话","/新对话"):
+                answer = f"当前文件夹对应独立会话 {child}。请回到助手目录，新建同级文件夹开启新对话。"
             else:
-                answer = self.command(question, job['id'])
+                answer = self.command(question, job['id'], child)
             remember = answer is None
             metadata = {}
             if remember:
@@ -198,28 +198,34 @@ class Worker:
                 else:
                     query = parts[1] if search else question
                     job = self.store.begin_exchange(job, self.day(), self.config['model'])
-                    urls = channel.images(job["note_id"], self.config["max_images"]) if self.config["page_vision"] else []
+                    urls, stamp = [], None
+                    if self.config["page_vision"]:
+                        if placeholder(job["question"]):
+                            urls, stamp = channel.page_snapshot(job["note_id"], self.config["max_images"])
+                        else:
+                            urls = channel.images(job["note_id"], self.config["max_images"])
                     self.store.exchange_images(job['id'], urls)
                     history = self.store.history(self.day(), self.config["history_turns"], self.config["history_chars"],
                                                  job['session_id'], job['context_epoch'], job['id'])
                     provider = self.provider()
                     naming = child and self.store.meta("rename:" + job["folder"]) and not self.store.meta("label:" + job["folder"]) and not search
-                    generic = urls and re.fullmatch(r"(新建|新|未命名)?(云?笔记)?[0-9 _():.-]*", job["question"].strip())
-                    if naming or generic:
+                    generic = bool(urls) and placeholder(job["question"])
+                    if generic:
+                        query = ("请识别笔记页面中的问题并回答。若能清楚读出用户键入的问题，"
+                                 "首行写“提问标题：”及该问题的简短名称，换行回答。"
+                                 "若只有手写或图片，首行用“主题：”。名称不超过24字，不带编号。"
+                                 "空白、没有问题或内容不清时不要输出标题或主题。")
+                    elif naming:
                         query += "\n请先单独写一行“主题：”加简短的知识点名称，再换行回答。"
                     answer = provider.answer(query, urls, history, search=search)
                     if naming or generic:
-                        first, _, rest = answer.partition("\n")
-                        label = job["question"] or first
-                        if first.startswith(("主题：", "主题:")) and rest.strip():
-                            label, answer = first[3:], rest.strip()
-                        label = re.sub(r"[^\w ·-]", "", label).strip()[:24] or "学习对话"
-                        if naming:
-                            self.store.set_meta("label:" + job["folder"], label)
+                        answer, label, typed = topic(answer)
+                        if naming and (label or not placeholder(job["question"])):
+                            folder_title = label or re.sub(r"[^\w ·-]", "", job["question"]).strip()
+                            if folder_title:
+                                self.store.set_meta("label:" + job["folder"], folder_title[:24])
                         if generic and label:
-                            job = dict(job, question=label)
-                            with self.store.db as db:
-                                db.execute("UPDATE exchanges SET question=? WHERE job_id=?", (label,job["id"]))
+                            job = dict(job, question=label, topic=True, rename_stamp=stamp if typed else None)
                     info = getattr(provider, 'last_metadata', {})
                     metadata = info if isinstance(info, dict) else {}
             # Commit the generated answer before attempting any upload.
@@ -297,7 +303,11 @@ class Worker:
         folder = channel.resolve(self.config)
         if self.config["control_dir"] != folder:
             self.update("control_dir", folder)
-        items = channel.children(folder)
+        items = sorted(channel.children(folder),key=lambda n:str(n.get("createTime") or ""))
+        # Retire the legacy inbox without deleting any cloud notes or exchanges.
+        with self.store.db as db:
+            db.execute("""UPDATE jobs SET status='ignored',error='root_disabled'
+                          WHERE folder=? AND status IN ('pending','ready')""", (folder,))
         children = {str(n["fileId"]): str(n.get("fileName") or "新对话") for n in items
                     if str(n.get("type")) == "0" and n.get("fileId") and str(n["fileId"]) not in ("0", folder)
                     and not any(n.get(k) for k in ("isRecycleBin","isDeleted","wasDeleted","shared"))}
@@ -308,17 +318,19 @@ class Worker:
                 self.store.set_meta("old:" + sub, "1")
             self.store.set_meta("children:" + folder, "1")
         folders, ok = [], True
-        for sub in [folder, *children]:
+        for sub in children:
             if self.stop.is_set():
                 return True
             try:
-                notes = items if sub == folder else channel.children(sub)
+                unresolved = reconcile(self.store,channel,sub)
+                notes = [n for n in channel.children(sub)
+                         if (str(n.get("fileId")),n.get("fileName")) not in unresolved]
             except Exception as exc:
                 LOG.warning("child_scan_failed code=%s", error_code(exc))
                 ok = False
                 continue
-            old = sub == folder or self.store.meta("old:" + sub)
-            if sub != folder and not self.store.meta("session:" + sub):
+            old = self.store.meta("old:" + sub)
+            if not self.store.meta("session:" + sub):
                 with self.store.db as db:
                     number = db.execute("INSERT INTO sessions(title,created) VALUES (?,?)",
                                         (children[sub][:80], time.time())).lastrowid
@@ -329,6 +341,16 @@ class Worker:
                                key=lambda n: str(n.get("updateTime") or n.get("createTime") or ""))
             self.store.discover(sub, questions, ignore and bool(old))
             folders.append(sub)
+        sessions = {k: int(self.store.meta("session:"+k) or 0) for k in children}
+        dates = {str(n["fileId"]):str(n.get("createTime") or "") for n in items
+                 if sessions.get(str(n.get("fileId")))}
+        if dates:
+            all_dates = all(dates.values())
+            latest = max(dates,key=lambda k:(dates[k] if all_dates else "",sessions[k]))
+            self.store.set_meta("active_session",sessions[latest])
+            self.store.set_meta("current_folder",latest)
+        else:
+            self.store.set_meta("current_folder","")
         self.store.set_meta("last_poll", dt.datetime.now(dt.timezone.utc).isoformat())
         limit = self.config["max_jobs_per_poll"]
         pending = []
@@ -351,11 +373,14 @@ class Worker:
                 ok = False
         for sub in folders:
             self.store.silence_excess_pending(self.day(), sub, self.config["daily_use_limit"])
+            reconcile(self.store,channel,sub)
             original = self.store.meta("rename:" + sub)
             label = self.store.meta("label:" + sub)
             if original and label and sub != folder:
                 try:
-                    channel.rename_folder(folder, sub, original, label)
+                    actual = channel.rename_folder(folder, sub, original, label)
+                    if isinstance(actual,str) and actual:
+                        label = actual[:80]
                     self.store.set_meta("rename:" + sub, "")
                     with self.store.db as db:
                         db.execute("UPDATE sessions SET title=? WHERE id=?", (label,self.store.meta("session:" + sub)))

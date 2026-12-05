@@ -229,16 +229,18 @@ class AdminTests(Base):
         self.login()
         self.channel.notes = [note(1, '数学题目')]
         self.worker().cycle()
-        self.assertEqual(self.call('/api/sessions', {'action': 'new', 'title': '英语'})['status'], 200)
-        self.channel.notes.append(note(2, '英语题目', '2'))
+        self.assertEqual(self.call('/api/sessions', {'action': 'new', 'title': '英语'})['status'], 400)
+        folders = {"root":[dict(fileId=i,type=0,fileName=i) for i in ("inbox","english")],
+                   "english":[note(2,"英语题目","2")],"inbox":self.channel.notes}
+        self.channel.children=folders.__getitem__
         self.worker().cycle()
         self.assertEqual(self.call('/api/history?session=2')['data']['total'], 1)
         self.assertEqual(self.call('/api/history?q=数学')['data']['total'], 1)
         self.assertEqual(self.call('/api/history/1')['data']['question'], '数学题目')
         self.call('/api/sessions', {'action': 'rename', 'id': 2, 'title': '英语练习'})
-        self.call('/api/sessions', {'action': 'switch', 'id': 1})
-        self.assertEqual(self.store.active_session()['id'], 1)
-        self.call('/api/sessions', {'action': 'clear', 'id': 1})
+        self.assertEqual(self.call('/api/sessions', {'action': 'switch', 'id': 1})['status'],400)
+        self.assertEqual(self.call('/api/sessions')['data']['active_id'],3)
+        self.call('/api/sessions', {'action': 'clear', 'id': 3})
         self.assertEqual(self.store.history('', 8, 12000), [])
         self.assertEqual(self.call('/api/history')['data']['total'], 2)
 
@@ -246,7 +248,7 @@ class AdminTests(Base):
         self.login()
         self.channel.notes = [note(1)]
         self.worker().cycle()
-        result = self.call('/api/exports', {'session_id': 1})
+        result = self.call('/api/exports', {'session_id': self.store.current_folder_session()['id']})
         path = '/api/files/exports/' + result['data']['name'] + '/conversation.json'
         result = self.call(path)
         self.assertEqual(result['status'], 200)

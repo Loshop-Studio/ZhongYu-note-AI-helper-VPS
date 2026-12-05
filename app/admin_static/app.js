@@ -7,7 +7,7 @@ if (activation) history.replaceState(null, '', location.pathname);
 const views = {
   overview:['总览','OVERVIEW','助手总览','查看运行情况，继续上一次思考。'],
   history:['历史记录','HISTORY','历史记录','搜索和回看完整问答，历史不会因清空记忆而消失。'],
-  sessions:['会话管理','CONVERSATIONS','学习会话','按主题组织对话，每个会话拥有独立的上下文。'],
+  sessions:['会话管理','CONVERSATIONS','学习会话','当前会话是最新建的文件夹。回到旧文件夹提问即可继续原对话。'],
   settings:['助手设置','PREFERENCES','助手设置','配置将在下一轮处理时生效，正在进行的任务会先完成。'],
   files:['备份与导出','YOUR DATA','备份与导出','下载完整对话或数据库备份，保留自己的学习积累。']
 };
@@ -33,7 +33,6 @@ function phaseLabel(s) {
 function updateStatus(s) { state.status=s;const [label,kind]=phaseLabel(s);$('#global-status').textContent=label;$('#global-status').className='pill '+kind; }
 function actions() {
   if(state.view==='overview')return `<button data-action="poll">↻ 立即检查</button><button class="primary" data-action="toggle-worker">${state.status?.enabled===false?'恢复处理':'暂停处理'}</button>`;
-  if(state.view==='sessions')return '<button class="primary" data-action="new-session">＋ 新建会话</button>';
   if(state.view==='files')return '<button class="primary" data-action="backup">＋ 立即备份</button>';
   return '';
 }
@@ -52,7 +51,7 @@ async function overview() {
     ['历史问答',s.history_count,'长期保存，随时回看','▤'],['今日使用',s.daily_uses,`每日最多 ${s.daily_use_limit} 条，含指令`,'▱'],['今日请求',requests,`每日上限 ${s.request_limit} 次`,'↗'],['待完成任务',(s.jobs.pending||0)+(s.jobs.ready||0),'包含待生成与待回传','◷']
   ].map(([t,n,h,i])=>`<div class="card"><div class="stat-head"><span>${t}</span><span class="stat-icon">${i}</span></div><div class="stat-value">${n}</div><div class="stat-foot">${esc(h)}</div></div>`).join('')}</div>
   <div class="grid-main"><section class="card"><div class="card-header"><h2>使用趋势</h2><small>最近 14 天</small></div>${chart(s.daily_requests)}<div class="chart-label"><i></i>模型生成与搜索请求尝试次数，非费用金额</div></section><section class="card"><div class="card-header"><h2>助手状态</h2><span class="pill ${phaseLabel(s)[1]}">${phaseLabel(s)[0]}</span></div>${[['当前模型',s.model],['检查间隔',s.poll_seconds+' 秒'],['最近云端扫描',date(s.last_poll)],['当前会话',s.active_session.title]].map(([k,v])=>`<div class="info-row"><span>${esc(k)}</span><span>${esc(v)}</span></div>`).join('')}${s.last_error?`<p class="error">最近错误：${esc(s.last_error)}</p>`:''}</section></div>
-  <section class="card records"><div class="card-header record"><h2>最近的思考</h2><a href="#history">全部记录 →</a></div>${recent.items.slice(0,3).map(record).join('')||empty('还没有问答记录','在云笔记「AI助手」文件夹中创建第一条提问。')}</section><div class="note">历史长期保留；模型只读取当前会话中有限长度的上下文。云机器暂停期间，助手无法处理新笔记。</div>`;
+  <section class="card records"><div class="card-header record"><h2>最近的思考</h2><a href="#history">全部记录 →</a></div>${recent.items.slice(0,3).map(record).join('')||empty('还没有问答记录','先在助手目录新建一级文件夹，再在里面新建笔记提问。')}</section><div class="note">历史长期保留；模型只读取提问所在会话中有限长度的上下文。云机器暂停期间，助手无法处理新笔记。</div>`;
 }
 async function historyView() {
   const params=new URLSearchParams({q:state.q,page:state.page});if(state.session)params.set('session',state.session);
@@ -62,7 +61,7 @@ async function historyView() {
 function pager(page,size,total,kind){return `<div class="pagination"><span>第 ${page} 页 · 共 ${Math.max(1,Math.ceil(total/size))} 页</span><div class="actions"><button data-action="page" data-kind="${kind}" data-page="${page-1}" ${page<=1?'disabled':''}>← 上一页</button><button data-action="page" data-kind="${kind}" data-page="${page+1}" ${page*size>=total?'disabled':''}>下一页 →</button></div></div>`;}
 async function sessionsView() {
   const data=await api('/api/sessions?page='+state.sessionPage);
-  return `<div class="session-grid">${data.items.map(s=>`<section class="card session-card ${s.id===data.active_id?'current':''}"><div class="session-top"><span>会话 #${s.id}</span>${s.id===data.active_id?'<span class="pill">当前使用</span>':'<span>▱</span>'}</div><h2>${esc(s.title)}</h2><p class="hint">${s.turns} 轮问答 · 创建于 ${date(s.created)}</p><div class="actions"><button class="subtle" data-action="session-history" data-id="${s.id}">查看记录</button>${s.id!==data.active_id?`<button data-action="switch" data-id="${s.id}">切换到此会话</button>`:''}<button data-action="rename" data-id="${s.id}" data-title="${esc(s.title)}">重命名</button><button data-action="export" data-id="${s.id}">导出</button><button class="text-button" data-action="clear-context" data-id="${s.id}">清空模型记忆</button></div></section>`).join('')}</div>${pager(data.page,10,data.total,'sessions')}`;
+  return `<div class="session-grid">${data.items.map(s=>`<section class="card session-card ${s.id===data.active_id?'current':''}"><div class="session-top"><span>会话 #${s.id}</span>${s.id===data.active_id?'<span class="pill">当前会话</span>':'<span>▱</span>'}</div><h2>${esc(s.title)}</h2><p class="hint">${s.turns} 轮问答 · 创建于 ${date(s.created)}</p><div class="actions"><button class="subtle" data-action="session-history" data-id="${s.id}">查看记录</button><button data-action="rename" data-id="${s.id}" data-title="${esc(s.title)}">重命名</button><button data-action="export" data-id="${s.id}">导出</button><button class="text-button" data-action="clear-context" data-id="${s.id}">清空模型记忆</button></div></section>`).join('')}</div>${pager(data.page,10,data.total,'sessions')}`;
 }
 const numericFields={poll_interval_seconds:['检查间隔（秒）',15,3600],max_jobs_per_poll:['每轮最多处理任务',1,20],max_attempts:['失败最多尝试次数',1,10],max_ai_requests_per_day:['每日模型请求上限',1,10000],daily_use_limit:['每日使用上限（条，含指令）',1,10000],max_tokens:['单次输出上限（token）',200,8192],request_timeout_seconds:['请求超时（秒）',10,300],history_turns:['带入模型的最近问答轮数',0,20],history_chars:['上下文字符上限',1000,30000],max_images:['每题最多图片数',1,3]};
 function field(key, value) {if(numericFields[key]){const [name,min,max]=numericFields[key];return `<label>${name}<input type="number" name="${key}" min="${min}" max="${max}" required value="${value}"></label>`;}return '';}
@@ -105,7 +104,7 @@ function connections(v){
   return `<section class="card settings-section"><details ${!cr.password_set?'open':''}><summary>首次使用 · 从连接到提问</summary>
   <ol><li>填入学校的中育 API、账号和密码，选择模型并保存密钥。首次保存会启动助手。</li>
   <li>等总览显示“运行正常”，在平板同步云笔记，打开 ${esc(c.control_subdir)}。</li>
-  <li>新建子文件夹开启对话。在里面新建笔记，用标题提问，或键入、手写问题后保存并同步。再同步一次查看回复。可以试问“画出 y=x² 和 y=2x，解释它们的变化趋势”。</li></ol></details></section>
+  <li>必须先新建一级会话文件夹，助手根目录不接收问题和指令。在里面新建笔记，用标题提问，或键入、手写问题后保存并同步。再次同步后在同一文件夹查看回复。键入问题且保留默认标题时，识别成功会自动改名。可以试问“画出 y=x² 和 y=2x，解释它们的变化趋势”。</li></ol></details></section>
   <form id="credentials-form" class="card settings-section"><h2>连接中育与模型</h2>
   <p>${cr.bound?'历史已绑定学校和账号。密码或密钥留空即保留。':'首次成功连接后，历史将绑定此学校和账号。'}</p>
   <div class="form-grid">
@@ -183,7 +182,7 @@ async function detail(id){const r=await api('/api/history/'+id);const sources=Ar
 
 function editDialog(action,id,title=''){
   const clear=action==='clear-context',password=action==='password';
-  openModal(clear?'清空此会话的模型记忆':password?'修改管理员密码':action==='rename'?'重命名会话':'新建学习会话',`<form id="dialog-form" class="dialog-form" data-action="${action}" data-id="${id||''}">${clear?'<p>后续回答将从新的上下文起点开始。已经保存的问题和回答仍可查询、导出。</p>':password?'<label>当前密码<input name="current_password" type="password" required autocomplete="current-password"></label><label>新密码（至少 12 个字符）<input name="password" type="password" minlength="12" maxlength="256" required autocomplete="new-password"></label><label>确认新密码<input name="confirm" type="password" required autocomplete="new-password"></label>':`<label>会话名称<input name="title" maxlength="80" required value="${esc(title)}" placeholder="例如：数学错题、英语写作"></label><p class="hint">${action==='rename'?'修改名称不会影响历史。':'新建后将切换到此会话，后续云笔记提问会进入这里。'}</p>`}<div class="form-actions"><button type="button" data-action="close-modal">取消</button><button class="primary" type="submit">${clear?'确认清空记忆':'保存'}</button></div></form>`);
+  openModal(clear?'清空此会话的模型记忆':password?'修改管理员密码':'修改后台名称',`<form id="dialog-form" class="dialog-form" data-action="${action}" data-id="${id||''}">${clear?'<p>后续回答将从新的上下文起点开始。已经保存的问题和回答仍可查询、导出。</p>':password?'<label>当前密码<input name="current_password" type="password" required autocomplete="current-password"></label><label>新密码（至少 12 个字符）<input name="password" type="password" minlength="12" maxlength="256" required autocomplete="new-password"></label><label>确认新密码<input name="confirm" type="password" required autocomplete="new-password"></label>':`<label>会话名称<input name="title" maxlength="80" required value="${esc(title)}" placeholder="例如：数学错题、英语写作"></label><p class="hint">仅修改后台显示的名称。</p>`}<div class="form-actions"><button type="button" data-action="close-modal">取消</button><button class="primary" type="submit">${clear?'确认清空记忆':'保存'}</button></div></form>`);
 }
 document.addEventListener('click',async e=>{
   const nav=e.target.closest('[data-view]');if(nav){location.hash=nav.dataset.view;return;}
@@ -193,9 +192,8 @@ document.addEventListener('click',async e=>{
     if(action==='models')await getModels();
     else if(['edition','upgrade','purple','white'].includes(action))await extras(action);
     else if(action==='detail')await detail(id);
-    else if(['new-session','rename','clear-context','password'].includes(action))editDialog(action,id,title);
+    else if(['rename','clear-context','password'].includes(action))editDialog(action,id,title);
     else if(action==='close-modal')$('#modal').close();
-    else if(action==='switch'){await api('/api/sessions',{action:'switch',id:Number(id)});toast('已切换会话。');await load();}
     else if(action==='session-history'){state.session=id;state.q='';state.page=1;location.hash='history';if(state.view==='history')await load();}
     else if(action==='clear-filter'){state.session='';state.page=1;await load();}
     else if(action==='export'){await api('/api/exports',{session_id:Number(id)});$('#modal').close();toast('导出完成，可直接下载。');if(state.view==='files')await load();else location.hash='files';}
@@ -219,7 +217,7 @@ document.addEventListener('submit',async e=>{
     else if(form.id==='dialog-form'){
       const action=form.dataset.action,id=Number(form.dataset.id);
       if(action==='password'){if(fields.password!==fields.confirm)throw new Error('两次输入的新密码不一致。');const session=await api('/api/auth/password',fields);state.csrf=session.csrf;}
-      else await api('/api/sessions',{action:action==='new-session'?'new':action==='clear-context'?'clear':action,id,title:fields.title});
+      else await api('/api/sessions',{action:action==='clear-context'?'clear':action,id,title:fields.title});
       $('#modal').close();toast('操作已完成。');await load();
     }
   }catch(error){toast(error.message,true);}finally{if(submit)submit.disabled=false;}
@@ -234,4 +232,12 @@ $('#logout').onclick=async()=>{try{await api('/api/auth/logout',{});showAuth();}
 window.addEventListener('hashchange',()=>{if(state.csrf)load(location.hash.slice(1));});
 if(activation){$('#login-title').textContent='设置你的管理员密码';$('#login-description').textContent='激活链接仅使用一次。设置密码后，就可以管理自己的 AI 助手。';$('#password-label').textContent='设置密码（至少 12 个字符）';$('#login-form input[name=password]').minLength=12;$('#login-form input[name=password]').autocomplete='new-password';$('#confirm-label').hidden=false;$('#login-form input[name=confirm]').required=true;$('#login-submit').textContent='激活并进入管理台';}
 else api('/api/auth/me').then(enter).catch(()=>showAuth());
-setInterval(async()=>{if(state.csrf&&document.visibilityState==='visible'){try{updateStatus(await api('/api/status'));if(state.view==='overview')$('#page-actions').innerHTML=actions();}catch{}}},30000);
+setInterval(async()=>{if(state.csrf&&document.visibilityState==='visible'){try{
+  const previous=state.status?.active_session;
+  updateStatus(await api('/api/status'));
+  const latest=state.status.active_session;
+  if(['overview','sessions'].includes(state.view)&&!$('#modal').open&&
+     (previous?.id!==latest.id||previous?.title!==latest.title)){
+    state.sessionPage=1;await load();return;
+  }
+  if(state.view==='overview')$('#page-actions').innerHTML=actions();}catch{}}},30000);

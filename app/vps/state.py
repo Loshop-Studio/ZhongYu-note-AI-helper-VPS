@@ -53,6 +53,9 @@ class Store(Archive):
                 question TEXT NOT NULL, status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
                 next_try REAL NOT NULL DEFAULT 0, created REAL NOT NULL, error TEXT);
             CREATE INDEX IF NOT EXISTS jobs_pending ON jobs(folder, status, next_try);
+            CREATE TABLE IF NOT EXISTS note_renames (
+                job_id TEXT PRIMARY KEY REFERENCES jobs(id), title TEXT NOT NULL,
+                fingerprint TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0);
             CREATE TABLE IF NOT EXISTS pages (
                 job_id TEXT NOT NULL REFERENCES jobs(id), number INTEGER NOT NULL,
                 name TEXT NOT NULL, lines TEXT NOT NULL, sent INTEGER NOT NULL DEFAULT 0,
@@ -86,21 +89,25 @@ class Store(Archive):
             raise ValueError("此数据目录已绑定其他账号或服务器，请使用新的数据目录")
         self.set_meta("account", identity)
 
+    def identity(self, folder, note):
+        identity = job_key(folder, note)
+        if note.get("version") is not None:
+            # Preserve legacy job IDs on first encounter. Detect later body-only saves.
+            version = str(note["version"])
+            key = "version:" + identity
+            first_version = self.meta(key)
+            if first_version is None:
+                self.db.execute("INSERT INTO meta VALUES (?,?)", (key, version))
+            elif version != first_version:
+                identity = hashlib.sha256((identity + ":" + version).encode()).hexdigest()
+        return identity
+
     def discover(self, folder, notes, ignore_existing):
         initial = self.meta("initialized:" + folder) is None
         count = 0
         with self.db:
             for note in notes:
-                identity = job_key(folder, note)
-                if note.get("version") is not None:
-                    # Preserve legacy job IDs on first encounter. Detect later body-only saves.
-                    version = str(note["version"])
-                    key = "version:" + identity
-                    first_version = self.meta(key)
-                    if first_version is None:
-                        self.db.execute("INSERT INTO meta VALUES (?,?)", (key, version))
-                    elif version != first_version:
-                        identity = hashlib.sha256((identity + ":" + version).encode()).hexdigest()
+                identity = self.identity(folder,note)
                 cursor = self.db.execute(
                     "INSERT OR IGNORE INTO jobs(id,folder,note_id,question,status,created) VALUES (?,?,?,?,?,?)",
                     (identity, folder, str(note["fileId"]), str(note.get("fileName") or ""),
@@ -138,14 +145,27 @@ class Store(Archive):
                             (job["id"], 1, f"AI回复-{question}",
                              json.dumps({"pages": pages}, ensure_ascii=False)))
             self.db.execute("UPDATE jobs SET status='ready',error=NULL WHERE id=?", (job["id"],))
+            if isinstance(job, dict) and job.get("topic"):
+                self.db.execute("UPDATE exchanges SET question=? WHERE job_id=?", (question,job["id"]))
+                if job.get("rename_stamp"):
+                    self.db.execute("INSERT INTO note_renames(job_id,title,fingerprint) VALUES (?,?,?)",
+                                    (job["id"],question,job["rename_stamp"]))
             if day and answer is not None:
                 self.archive_answer(job, day, answer, success, metadata)
+
+    def finish_rename(self, task, renamed):
+        with self.db:
+            if renamed:
+                self.db.execute("""INSERT OR IGNORE INTO jobs(id,folder,note_id,question,status,created,error)
+                    VALUES (?,?,?,'','ignored',?,'auto_rename')""",
+                    (self.identity(task["folder"],renamed), task["folder"],task["note_id"],time.time()))
+            self.db.execute("DELETE FROM note_renames WHERE job_id=?", (task["job_id"],))
 
     def outbox(self, folder, limit=10):
         return self.db.execute("""SELECT pages.*, jobs.created,
             (SELECT count(*) FROM pages p WHERE p.job_id=pages.job_id) AS total
             FROM pages JOIN jobs ON jobs.id=pages.job_id
-            WHERE jobs.folder=? AND pages.sent=0 ORDER BY jobs.created,pages.number LIMIT ?""",
+            WHERE jobs.folder=? AND jobs.status='ready' AND pages.sent=0 ORDER BY jobs.created,pages.number LIMIT ?""",
                                (folder, limit)).fetchall()
 
     def sent(self, job_id, number):

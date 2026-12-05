@@ -213,7 +213,7 @@ class AdminApp:
             return {'needs_setup': not (self.data_dir / 'zy_credentials.json').exists(), 'enabled': config['worker_enabled'], 'phase': store.meta('worker_phase', 'unknown'),
                     'last_poll': store.meta('last_poll'), 'last_started': store.meta('cycle_started'),
                     'last_finished': store.meta('cycle_finished'), 'last_error': store.meta('last_error', ''),
-                    'jobs': store.counts(), 'active_session': dict(store.active_session()),
+                    'jobs': store.counts(), 'active_session': dict(store.current_folder_session()),
                     'history_count': store.db.execute('SELECT count(*) FROM exchanges').fetchone()[0],
                     'session_count': store.db.execute('SELECT count(*) FROM sessions').fetchone()[0],
                     'daily_requests': [dict(r) for r in store.db.execute('SELECT * FROM budget ORDER BY day DESC LIMIT 14')],
@@ -342,17 +342,12 @@ class AdminApp:
         elif path == '/api/sessions':
             action = body.get('action')
             with self.store(write=True) as store:
-                if action == 'new':
-                    title = body.get('title', '').strip()
-                    if not 1 <= len(title) <= 80:
-                        raise HTTPError(400, '会话名称需为 1～80 个字符。')
-                    result = {'message': store.session_action('new', title)}
+                if action in ("new","switch"):
+                    raise HTTPError(400, "请在平板新建或打开会话文件夹。")
                 else:
                     number = self.integer(body.get('id'), default=0)
                     store.session(number)
-                    if action == 'switch':
-                        result = {'message': store.session_action('switch', number)}
-                    elif action == 'rename':
+                    if action == 'rename':
                         title = str(body.get('title', '')).strip()
                         if not 1 <= len(title) <= 80:
                             raise HTTPError(400, '会话名称需为 1～80 个字符。')
@@ -488,7 +483,7 @@ class AdminApp:
                     page = self.integer(query.get('page'))
                     with self.store() as store:
                         result = {'items': [dict(r) for r in store.sessions(page)], 'page': page,
-                                  'active_id': store.active_session()['id'],
+                                  'active_id': store.current_folder_session()['id'],
                                   'total': store.db.execute('SELECT count(*) FROM sessions').fetchone()[0]}
                 elif path == '/api/history':
                     result = self.history_list(query)
