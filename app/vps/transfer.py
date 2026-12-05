@@ -93,6 +93,17 @@ def check_doc(doc):
         datetime.date.fromisoformat(r["day"])
 
 
+def snapshot_rows(db,sid):
+    rows=[]
+    for row in db.execute("SELECT * FROM exchanges WHERE session_id=? ORDER BY id",(sid,)):
+        item={k:row[k] for k in FIELDS}
+        for key in ("metadata","images"):item[key]=json.loads(item[key])
+        image=cached(db,row)
+        item["illustration"]=dict(url=image[0],sha256=hashlib.sha256(image[1]).hexdigest()) if image else None
+        rows.append(item)
+    return rows
+
+
 def restore(store,source):
     if source.stat().st_size>MAX_BYTES:raise ValueError("文件超过 64 MiB")
     imported=skipped=turns=0
@@ -123,6 +134,11 @@ def restore(store,source):
                 content=[s["title"],s["created"],s["context_epoch"],normalized]
                 digest=hashlib.sha256(json.dumps(content,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
                 if db.execute("SELECT 1 FROM imported_sessions WHERE digest=?",(digest,)).fetchone():
+                    skipped+=1
+                    continue
+                existing=db.execute("SELECT id FROM sessions WHERE title=? AND created=? AND context_epoch=?",
+                                    (s["title"],s["created"],s["context_epoch"])).fetchall()
+                if any(snapshot_rows(db,row["id"])[:len(normalized)]==normalized for row in existing):
                     skipped+=1
                     continue
                 sid=db.execute("INSERT INTO sessions(title,created,context_epoch) VALUES (?,?,?)",

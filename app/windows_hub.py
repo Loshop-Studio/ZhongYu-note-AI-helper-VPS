@@ -50,8 +50,8 @@ class Account(AdminApp):
 class Hub(AdminApp):
     def __init__(self,data,origin=ORIGIN):
         super().__init__(data,origin)
-        from hub_archive import Archives
-        self.archives=Archives(self)
+        from vps.account_archive import Archives,accounts
+        self.archives=Archives(self.data_dir,lambda:accounts(self))
         self.lock=threading.RLock()
         self.accounts={}
         self.running={}
@@ -178,12 +178,8 @@ class Hub(AdminApp):
 def main():
     os.environ.pop("DEEPSEEK_API_KEY",None)
     if "--cloud-archive" in sys.argv:
-        from hub_archive import run_account
-        try:run_account(sys.argv[-2],Path(sys.argv[-1]))
-        except Exception as exc:
-            print(str(exc)[:180] if isinstance(exc,ValueError) else type(exc).__name__)
-            return 1
-        return 0
+        from vps.account_archive import dispatch
+        return dispatch(sys.argv)
     if "--check" in sys.argv:
         import windows_ai
         return windows_ai.main()

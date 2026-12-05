@@ -11,6 +11,9 @@ from vps.state import Store
 
 
 def main():
+    if "--cloud-archive" in sys.argv:
+        from vps.account_archive import dispatch
+        return dispatch(sys.argv)
     data = Path(os.environ.get("ZY_DATA_DIR") or Path.home() / ".zhongyu-ai")
     os.environ["ZY_DATA_DIR"] = str(data)
     if "--check" in sys.argv:

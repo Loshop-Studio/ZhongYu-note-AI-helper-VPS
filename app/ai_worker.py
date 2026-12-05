@@ -63,6 +63,10 @@ def clean_scratch(data_dir):
 
 
 def main(argv=None, parent_stop=None):
+    import sys
+    if "--cloud-archive" in (argv if argv is not None else sys.argv):
+        from vps.account_archive import dispatch
+        return dispatch(argv if argv is not None else sys.argv)
     parser = argparse.ArgumentParser(description="中育云笔记 AI 助手（Linux VPS，无桌面控制）")
     parser.add_argument("--data-dir", default=os.environ.get("ZY_DATA_DIR", "~/.local/share/zhongyu-ai"))
     modes = parser.add_mutually_exclusive_group()

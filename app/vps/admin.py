@@ -63,6 +63,8 @@ class AdminApp:
         self.host = parsed.netloc.lower()
         self.secure = parsed.scheme == 'https'
         self.auth_path = self.data_dir / 'admin.sqlite3'
+        from .account_archive import personal
+        self.archives=personal(self.data_dir)
         self.static = Path(__file__).resolve().parents[1] / 'admin_static'
         with self.auth() as db:
             db.executescript('''
@@ -270,6 +272,11 @@ class AdminApp:
 
     def download(self, path):
         parts = path.split('/')
+        if len(parts)==5 and parts[3]=="archives":
+            name=self.archives.valid(parts[4])
+            file=self.archives.root/name
+            if file.is_symlink() or not file.is_file():raise HTTPError(404,"备份不存在")
+            return file,[("Content-Disposition",'attachment; filename="'+name+'"')]
         if len(parts) == 5 and parts[3] == 'backups' and re.fullmatch(r'[A-Za-z0-9-]+\.sqlite3', parts[4]):
             file = self.data_dir / 'backups' / parts[4]
         elif len(parts)==5 and parts[3]=='exports' and re.fullmatch(r'sessions-[a-f0-9]{24}\.zip',parts[4]):
@@ -285,6 +292,11 @@ class AdminApp:
         return file, [('Content-Disposition', f'attachment; filename="{name}"')]
 
     def mutate(self, path, body, session):
+        if path=="/api/archive-upload":
+            return self.archives.upload(body,session),[]
+        if path=="/api/archives":
+            if not body.get("action"):return self.archives.list(),[]
+            return self.archives.start(body["action"],body.get("name")),[]
         if path == '/api/auth/logout':
             with self.auth() as db:
                 db.execute('DELETE FROM sessions WHERE token=?', (session['token'],))

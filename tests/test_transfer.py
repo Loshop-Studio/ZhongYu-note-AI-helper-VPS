@@ -25,6 +25,7 @@ class Transfers(unittest.TestCase):
                 self.assertEqual(transfer.restore(b,out)["skipped"],2)
                 self.assertEqual(b.db.execute("SELECT count(*) FROM jobs").fetchone()[0],0)
                 self.assertEqual(b.db.execute("SELECT count(*) FROM daily_uses").fetchone()[0],0)
+                self.assertEqual(transfer.restore(a,out)["skipped"],2)
                 old=a.export_session(s,root)/"conversation.json"
                 self.assertEqual(transfer.restore(b,old)["skipped"],1)
                 broken=root/"broken.zip"

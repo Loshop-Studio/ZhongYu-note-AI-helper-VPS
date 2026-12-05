@@ -62,7 +62,7 @@ def accounts(hub):
 
 
 def work(data,mode,stage):
-    cmd=[sys.executable]+([] if getattr(sys,"frozen",False) else [str(Path(__file__).with_name("windows_hub.py"))])
+    cmd=[sys.executable]+([] if getattr(sys,"frozen",False) else [str(Path(__file__).resolve().parents[1]/"ai_worker.py")])
     child=subprocess.run(cmd+["--cloud-archive",mode,str(stage)],env=dict(os.environ,ZY_DATA_DIR=str(data)),
                          creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0),capture_output=True)
     if child.returncode:
@@ -70,9 +70,9 @@ def work(data,mode,stage):
 
 
 class Archives:
-    def __init__(self,hub):
-        self.hub=hub
-        self.root=hub.data_dir/"archives"
+    def __init__(self,data_dir,resolve_accounts):
+        self.resolve_accounts=resolve_accounts
+        self.root=Path(data_dir)/"archives"
         self.root.mkdir(exist_ok=True)
         self.lock=threading.Lock()
         self.task=None
@@ -119,7 +119,7 @@ class Archives:
     def start(self,mode,name=None):
         with self.lock:
             if self.task and self.task.is_alive():raise ValueError("已有任务在运行")
-            users=accounts(self.hub)
+            users=self.resolve_accounts()
             if not users:raise ValueError("请先配置中育账号")
             if mode=="restore":name=self.valid(name)
             elif mode!="capture":raise ValueError("未知操作")
@@ -150,7 +150,7 @@ class Archives:
                                 m=json.loads(z.read("accounts.json"))
                                 ids=m["accounts"]
                                 if m["format"]!="zhongyu-hub-v1" or not ids or len(set(ids))!=len(ids) or not set(ids)<=set(users):
-                                    raise ValueError("请先在一体机添加包中对应的中育账号")
+                                    raise ValueError("请先连接包中对应的中育账号；多账号包请在一体机还原")
                                 expected=m["files"]
                                 actual={f.filename:f.file_size for f in z.infolist() if f.filename!="accounts.json"}
                                 if actual!=expected:raise ValueError("备份内容缺失或大小与清单不符")
@@ -168,9 +168,31 @@ class Archives:
                                 for i,identity in enumerate(ids):
                                     self.state=dict(busy=True,message=f"正在恢复第 {i+1}/{len(ids)} 个账号")
                                     work(users[identity],mode,stage/identity)
-                    self.state=dict(busy=False,message="已完成。"+("可下载整机备份。" if mode=="capture" else "请在各账号平板根目录同步查看恢复副本。"))
+                    self.state=dict(busy=False,message="已完成。"+("可下载完整备份包。" if mode=="capture" else "请在各账号平板根目录同步查看恢复副本。"))
                 except Exception as exc:
                     self.state=dict(busy=False,message="操作中断。"+(str(exc) if isinstance(exc,ValueError) else type(exc).__name__)+" 可重试同一份备份。")
             self.task=threading.Thread(target=run,daemon=True)
             self.task.start()
             return self.list()
+
+def personal(data_dir):
+    def resolve():
+        return {native.account_id(load_credentials(data_dir)):Path(data_dir)}
+    return Archives(data_dir,resolve)
+
+
+def dispatch(argv):
+    try:
+        mode,folder=argv[-2:]
+        if mode not in ("capture","restore"):raise ValueError("未知任务")
+        from . import locks
+        data=Path(os.environ["ZY_DATA_DIR"])
+        with (data/"cloud-archive.lock").open("a+b") as handle:
+            try:locks.flock(handle,locks.LOCK_EX|locks.LOCK_NB)
+            except BlockingIOError:raise ValueError("此账号正在备份或恢复，请稍后再试")
+            try:run_account(mode,Path(folder))
+            finally:locks.flock(handle,locks.LOCK_UN)
+    except Exception as exc:
+        print(str(exc)[:180] if isinstance(exc,ValueError) else type(exc).__name__)
+        return 1
+    return 0
