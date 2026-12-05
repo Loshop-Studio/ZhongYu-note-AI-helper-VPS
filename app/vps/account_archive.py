@@ -18,7 +18,24 @@ from vps import notebook_archive as native, transfer
 from vps.settings import load_config,load_credentials
 
 
+def save_sessions(store,stage):
+    numbers=[r[0] for r in store.db.execute("SELECT id FROM sessions ORDER BY id")]
+    def save(group):
+        try:
+            name=transfer.export_bundle(store,group,stage)
+        except ValueError:
+            if len(group)==1:raise
+            mid=len(group)//2
+            save(group[:mid])
+            save(group[mid:])
+        else:(stage/"exports"/name).replace(stage/name)
+    for i in range(0,len(numbers),1000):save(numbers[i:i+1000])
+
+
 def run_account(mode,stage):
+    if mode in ("depart","return"):
+        from .folder_lifecycle import transition
+        return transition(Path(os.environ["ZY_DATA_DIR"]),mode)
     from vps.channel import Channel
     from vps.state import Store
     data=Path(os.environ["ZY_DATA_DIR"])
@@ -34,17 +51,7 @@ def run_account(mode,stage):
             if len(roots)>1 or cfg["control_dir"] and not roots:
                 raise ValueError("当前助手目录不明确或已移动，请核对账号设置")
             if roots:native.capture(channel,roots[0],owner,stage/"cloud.zip")
-            numbers=[r[0] for r in store.db.execute("SELECT id FROM sessions ORDER BY id")]
-            def save(group):
-                try:
-                    name=transfer.export_bundle(store,group,stage)
-                except ValueError:
-                    if len(group)==1:raise
-                    mid=len(group)//2
-                    save(group[:mid])
-                    save(group[mid:])
-                else:(stage/"exports"/name).replace(stage/name)
-            for i in range(0,len(numbers),1000):save(numbers[i:i+1000])
+            save_sessions(store,stage)
         else:
             if (stage/"cloud.zip").exists():native.restore(channel,stage/"cloud.zip",owner)
             for f in sorted(stage.glob("sessions-*.zip")):transfer.restore(store,f)
@@ -84,7 +91,7 @@ class Archives:
         return name
 
     def list(self):
-        return dict(self.state,files=[p.name for p in sorted(self.root.glob("notebooks-*.zip"),key=lambda f:f.stat().st_mtime,reverse=True)])
+        return dict(self.state,away=(self.root.parent/"folder-away.json").exists(),files=[p.name for p in sorted(self.root.glob("notebooks-*.zip"),key=lambda f:f.stat().st_mtime,reverse=True)])
 
     def upload(self,b,session):
         owner=hashlib.sha256(session["token"].encode()).hexdigest()[:20]
@@ -121,6 +128,19 @@ class Archives:
             if self.task and self.task.is_alive():raise ValueError("已有任务在运行")
             users=self.resolve_accounts()
             if not users:raise ValueError("请先配置中育账号")
+            if mode in ("depart","return"):
+                if not getattr(self,"single",False):raise ValueError("请进入具体账号操作")
+                def change_folder():
+                    try:
+                        work(next(iter(users.values())),mode,self.root)
+                        message="已完成。"+("原助手母目录已删除，备份包可下载，本地会话已保留。" if mode=="depart" else "已按原名和原位置恢复，请在平板同步。")
+                    except Exception as exc:
+                        message="操作中断。"+str(exc)
+                    self.state=dict(busy=False,message=message)
+                self.state=dict(busy=True,message="正在核对原目录和备份，请勿在平板编辑。")
+                self.task=threading.Thread(target=change_folder,daemon=True)
+                self.task.start()
+                return self.list()
             if mode=="restore":name=self.valid(name)
             elif mode!="capture":raise ValueError("未知操作")
             self.state=dict(busy=True,message="准备中")
@@ -178,13 +198,15 @@ class Archives:
 def personal(data_dir):
     def resolve():
         return {native.account_id(load_credentials(data_dir)):Path(data_dir)}
-    return Archives(data_dir,resolve)
+    archives=Archives(data_dir,resolve)
+    archives.single=True
+    return archives
 
 
 def dispatch(argv):
     try:
         mode,folder=argv[-2:]
-        if mode not in ("capture","restore"):raise ValueError("未知任务")
+        if mode not in ("capture","restore","depart","return"):raise ValueError("未知任务")
         from . import locks
         data=Path(os.environ["ZY_DATA_DIR"])
         with (data/"cloud-archive.lock").open("a+b") as handle:

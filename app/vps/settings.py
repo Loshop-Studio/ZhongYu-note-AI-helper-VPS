@@ -88,9 +88,12 @@ def credentials_lock(data_dir, exclusive=False, blocking=True):
         yield
 
 
-def update_config(data_dir, changes, revision=None):
+def update_config(data_dir, changes, revision=None, *, restoring_folder=False):
     with configuration_lock(data_dir):
         config = load_config(data_dir)
+        if not restoring_folder and (Path(data_dir)/"folder-away.json").exists() and any(
+                key in changes and changes[key]!=config[key] for key in ("work_dir","control_dir","control_subdir")):
+            raise ConfigError("请先完成助手母目录原位恢复，再修改目录设置")
         if revision is not None and revision != config_revision(config):
             raise ConfigError('配置已被其他操作修改，请刷新后再保存')
         if set(changes) - set(DEFAULTS):

@@ -325,6 +325,8 @@ class AdminApp:
             update_config(self.data_dir, changes, body['revision'])
             result = self.config_view()
         elif path == '/api/folder-name':
+            if (self.data_dir/"folder-away.json").exists():
+                raise HTTPError(409,"请先完成助手母目录原位恢复")
             name=body.get('name')
             if not isinstance(name,str) or not 1<=len(name.strip())<=64 or re.search(r'[\\/:*?"<>|\x00-\x1f]',name):
                 raise ValueError("名称须为 1～64 个字符，不能含路径或控制字符")

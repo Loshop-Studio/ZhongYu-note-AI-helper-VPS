@@ -129,7 +129,7 @@ def validate(z,owner):
     return m
 
 
-def restore(channel,source,owner,parent="0"):
+def restore(channel,source,owner,parent="0",original_ids=None):
     cli=channel.cli
     user=zy_upload.get_user_id(cli)
     if not user:raise ValueError("无法确认当前登录账号")
@@ -144,21 +144,41 @@ def restore(channel,source,owner,parent="0"):
             payload=dict(fileId=fid,fileName=name,parentId=pid,type="0",fileUrl="")
             if fid not in records:zy_upload._write_index(cli,payload)
             zy_upload._check_index(channel.children(pid),payload)
-        folder(dest,title,parent)
+        original = original_ids is not None
+        if original:
+            # Removed IDs can remain reserved on the server. The caller persists
+            # this map before writes so a retry resolves to the same cloud nodes.
+            nodes=[dict(n,fileId=original_ids[n["fileId"]],
+                        parentId=original_ids.get(n["parentId"],n["parentId"])) for n in m["nodes"]]
+            m=dict(m,nodes=nodes)
+            root=nodes[0]
+            dest=root["parentId"]
+            title=root["fileName"]
+            if str(dest)!="0" and (dest not in records or not live(records[dest]) or str(records[dest]["type"])!="0"):
+                raise ValueError("原上级文件夹已移动到回收站或不存在")
+            if any(live(row) and row["fileName"]==title and row["fileId"]!=root["fileId"] for row in channel.children(dest)):
+                raise ValueError("原位置已有其他同名文件夹或笔记，请先处理冲突")
+            existing=records.get(root["fileId"])
+            if existing and existing["fileName"]=="新建文件夹" and title!="新建文件夹":
+                expected=dict(fileId=root["fileId"],fileName="新建文件夹",fileUrl=root["fileUrl"] or "",parentId=dest,type="0")
+                zy_upload._check_index(channel.children(dest),expected)
+                zy_upload._write_index(cli,dict(expected,fileName=title))
+        else:
+            folder(dest,title,parent)
         date=datetime.datetime.fromisoformat(m["created"]).strftime("%Y%m%d")
         restored=0
         for pos,n in enumerate(m["nodes"]):
-            fid=make_id("note:"+n["fileId"])
-            pid=dest if not pos else make_id("note:"+n["parentId"])
+            fid=n["fileId"] if original else make_id("note:"+n["fileId"])
+            pid=n["parentId"] if original else (dest if not pos else make_id("note:"+n["parentId"]))
             if str(n["type"])=="0":
                 folder(fid,n["fileName"],pid)
                 continue
             rows=n["resources"]
             prefix="note_v2/res/%s/%s/%s/"%(user,date,fid)
-            original=records.get(fid)
-            if original:
-                expected=dict(fileId=fid,fileName=n["fileName"],parentId=pid,type="12",fileUrl=original["fileUrl"])
-                zy_upload._check_index([original],expected)
+            existing=records.get(fid)
+            if existing:
+                expected=dict(fileId=fid,fileName=n["fileName"],parentId=pid,type="12",fileUrl=existing["fileUrl"])
+                zy_upload._check_index([existing],expected)
             else:
                 sts,_=zy_upload.generate_sts_token(cli,user,"note_v2",nonce=fid)
                 endpoint=sts.get("endpoint") or "https://%s.%s.aliyuncs.com"%(sts["bucket"],sts.get("region") or "oss-cn-hangzhou")
@@ -175,7 +195,7 @@ def restore(channel,source,owner,parent="0"):
                 if listing:zy_upload.save_resource_list(cli,listing)
                 expected=dict(fileId=fid,fileName=n["fileName"],fileUrl=base if rows else "",parentId=pid,type="12")
                 zy_upload._write_index(cli,expected)
-            if rows and any(r["type"]==2 for r in rows):zy_upload._publish_note(cli,expected)
+            if rows and any(r["type"]==2 for r in rows) and not (original and existing and int(existing.get("version") or 0)>0):zy_upload._publish_note(cli,expected)
             else:zy_upload._check_index(channel.children(pid),expected)
             actual=index(cli.get_resources(fid))
             def key(local,md5,page,num,typ):
@@ -185,4 +205,4 @@ def restore(channel,source,owner,parent="0"):
             if got!=want:raise ValueError("恢复副本的资源清单不同，请核查；原件保留")
             for md5,page,num,typ,url in actual.values():read_blob(url,md5)
             restored+=1
-        return dict(folder=title,folders=len(m["nodes"])-restored+1,notes=restored)
+        return dict(folder=title,folders=len(m["nodes"])-restored+int(not original),notes=restored)

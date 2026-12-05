@@ -327,6 +327,8 @@ class Worker:
     def _cycle(self):
         self.config = load_config(self.data_dir)
         apply_timezone(self.config)
+        if (self.data_dir/"folder-away.json").exists():
+            self.config["worker_enabled"]=False
         if not self.config['worker_enabled']:
             return True
         if not (self.data_dir / "zy_credentials.json").exists():

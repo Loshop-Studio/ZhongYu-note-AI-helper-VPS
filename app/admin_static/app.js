@@ -166,6 +166,7 @@ function navigation(s){
 const versionName=dev=>dev?"开发版":"分发版";
 function archivePanel(archives,multi){return `<section class="card settings-section"><h2>${multi?"所有账号":"当前账号"}的笔记备份与恢复</h2>
   <p>包含${multi?"各账号":"本账号"}的助手会话、云端文件夹、手写与附件原件。恢复到平板根目录中的独立文件夹。</p>
+  ${multi?"":`<div class="actions"><button data-action="depart" ${archives.busy||archives.away?'disabled':''}>一键跑路</button><button data-action="return" ${archives.busy||!archives.away?'disabled':''}>一键跑回</button></div><p>${archives.away?'已有待原位恢复的备份，助手暂停读取平板。':'一键跑路先备份，再将当前账号的助手母目录改名为“新建文件夹”并删除。'} 一键跑回按原名、原位置还原母目录和笔记。</p>`}
   <button data-action="capture-all" ${archives.busy?'disabled':''}>一键备份${multi?"所有账号":"当前账号"}</button> <button data-action="refresh-users">刷新进度</button>
   <p>${esc(archives.message)}</p>
   ${archives.files.map(name=>`<p class="actions"><a download href="${prefix}/api/files/archives/${encodeURIComponent(name)}">${esc(name)}</a><button data-action="restore-all" data-title="${esc(name)}" ${archives.busy?'disabled':''}>一键恢复此包</button></p>`).join('')}
@@ -261,6 +262,10 @@ document.addEventListener('click',async e=>{
     else if(action==='export'){await api('/api/exports',{session_id:Number(id)});$('#modal').close();toast('导出完成，可直接下载。');if(state.view==='files')await load();else location.hash='files';}
     else if(action==='backup'){await api('/api/backups',{});toast('备份完成，已校验数据库完整性。');await load();}
     else if(action==='toggle-worker'){await api('/api/control',{action:state.status.enabled?'pause':'resume'});toast(state.status.enabled?'已请求暂停，当前任务会先完成。':'已恢复处理。');await load();}
+    else if(action==='depart'||action==='return'){
+      if(action==='depart'&&!confirm('请先在平板保存并同步。确认备份当前账号后，把助手母目录改名为“新建文件夹”，并从云端删除母目录和里面的笔记？所有同步设备都会生效，本地会话保留。'))return;
+      await api('/api/archives',{action});await load();
+    }
     else if(action==='capture-all'||action==='restore-all'){
       if(action==='restore-all'&&!confirm('将创建独立的云端恢复副本，并导入本地会话。继续？'))return;
       await api('/api/archives',{action:action==='capture-all'?'capture':'restore',name:title});await load();
