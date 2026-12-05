@@ -44,12 +44,12 @@ def offline(data):
 
 
 def developer(data):
-    if offline(data):
-        return True
     import time
     from .registry import verified
     lease = verified(data)
-    return bool(lease.get("dev") and lease["expires"] > time.time())
+    if "account" in lease:
+        return bool(lease["dev"] and not lease.get("banned") and lease["expires"]>time.time())
+    return offline(data) or bool(lease.get("dev") and lease["expires"]>time.time())
 
 
 def request(data, signature=None):

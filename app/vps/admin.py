@@ -205,14 +205,14 @@ class AdminApp:
             identity['deepseek_key_set'] = False
         with self.store() as store:
             identity['bound'] = bool(store.meta('account'))
-        return {'registration': registry.info(self.data_dir), 'offline': edition.offline(self.data_dir),
+        return {'folder_name_request':registry.read(self.data_dir,"folder-name.json").get("name",""),'registration': registry.info(self.data_dir), 'offline': edition.offline(self.data_dir),
                 'providers': PROVIDERS, 'tester': edition.developer(self.data_dir) and edition.grant(self.data_dir).get('code','').startswith('ZYT1-'),
                 'developer': edition.developer(self.data_dir), 'config': config, 'revision': config_revision(config), 'credentials': identity}
 
     def status(self):
         config = load_config(self.data_dir)
         with self.store() as store:
-            return {'operator': registry.operator(self.data_dir),
+            return {'account_policy': registry.policy(self.data_dir),
                     'registration_pending': not (edition.offline(self.data_dir) or registry.verified(self.data_dir)),
                     'needs_setup': not (self.data_dir / 'zy_credentials.json').exists(), 'enabled': config['worker_enabled'], 'phase': store.meta('worker_phase', 'unknown'),
                     'last_poll': store.meta('last_poll'), 'last_started': store.meta('cycle_started'),
@@ -260,7 +260,7 @@ class AdminApp:
             stat = path.stat()
             return {'name': path.name, 'bytes': stat.st_size, 'modified': stat.st_mtime, 'kind': kind}
         backups = [info(p, 'backup') for p in (self.data_dir / 'backups').glob('*.sqlite3') if p.is_file() and not p.is_symlink()]
-        exports = []
+        exports = [info(p,'bundle') for p in (self.data_dir/'exports').glob('sessions-*.zip') if p.is_file() and not p.is_symlink()]
         for folder in (self.data_dir / 'exports').glob('session-*'):
             if folder.is_dir() and not folder.is_symlink():
                 exports.append({'name': folder.name, 'modified': folder.stat().st_mtime,
@@ -272,6 +272,8 @@ class AdminApp:
         parts = path.split('/')
         if len(parts) == 5 and parts[3] == 'backups' and re.fullmatch(r'[A-Za-z0-9-]+\.sqlite3', parts[4]):
             file = self.data_dir / 'backups' / parts[4]
+        elif len(parts)==5 and parts[3]=='exports' and re.fullmatch(r'sessions-[a-f0-9]{24}\.zip',parts[4]):
+            file=self.data_dir/'exports'/parts[4]
         elif (len(parts) == 6 and parts[3] == 'exports' and re.fullmatch(r'session-\d+-[A-Za-z0-9]+', parts[4])
               and parts[5] in ('conversation.md', 'conversation.json')):
             file = self.data_dir / 'exports' / parts[4] / parts[5]
@@ -279,16 +281,10 @@ class AdminApp:
             raise HTTPError(404, '文件不存在。')
         if not file.is_file() or file.is_symlink() or (self.data_dir / parts[3]) not in file.resolve().parents:
             raise HTTPError(404, '文件不存在。')
-        name = file.name if parts[3] == 'backups' else parts[4] + file.suffix
+        name = file.name if len(parts)==5 else parts[4] + file.suffix
         return file, [('Content-Disposition', f'attachment; filename="{name}"')]
 
     def mutate(self, path, body, session):
-        if path == '/api/devices':
-            result = registry.manage(self.data_dir,body)
-            if "id" in body:
-                with self.auth() as db:
-                    self.audit(db,'device:'+body["id"]+':'+str(body["dev"]))
-            return result, []
         if path == '/api/auth/logout':
             with self.auth() as db:
                 db.execute('DELETE FROM sessions WHERE token=?', (session['token'],))
@@ -316,6 +312,22 @@ class AdminApp:
                 raise HTTPError(400, '更换模型服务地址请使用“账号与密钥”表单，并同时提供新密钥。')
             update_config(self.data_dir, changes, body['revision'])
             result = self.config_view()
+        elif path == '/api/folder-name':
+            name=body.get('name')
+            if not isinstance(name,str) or not 1<=len(name.strip())<=64 or re.search(r'[\\/:*?"<>|\x00-\x1f]',name):
+                raise ValueError("名称须为 1～64 个字符，不能含路径或控制字符")
+            cfg=load_config(self.data_dir)
+            name=name.strip()
+            if not cfg["control_dir"]:
+                update_config(self.data_dir,{"control_subdir":name},body["revision"])
+                result={"message":"已保存首次连接使用的文件夹名称"}
+            else:
+                with configuration_lock(self.data_dir):
+                    cfg=load_config(self.data_dir)
+                    if body.get('revision')!=config_revision(cfg):raise ValueError("配置已变化，请刷新")
+                    atomic_json(self.data_dir/"folder-name.json",dict(folder=cfg["control_dir"],parent=cfg["work_dir"],name=name))
+                atomic_json(self.data_dir/"wake.request",{"at":time.time()})
+                result={"message":"已提交。助手恢复运行并检查云笔记后完成改名。"}
         elif path == '/api/models':
             from .provider import DeepSeek, ProviderError
             kind = body.get("provider")
@@ -379,6 +391,15 @@ class AdminApp:
                         result = {'message': '此会话的模型记忆已清空，历史记录仍保留。'}
                     else:
                         raise HTTPError(400, '无效操作。')
+        elif path == '/api/imports':
+            from .transfer import upload
+            with self.store(write=True) as store:
+                result = upload(store,self.data_dir,body,session['token'])
+            return result,[]
+        elif path == '/api/exports' and 'session_ids' in body:
+            from .transfer import export_bundle
+            with self.store() as store:
+                result = {'name':export_bundle(store,body['session_ids'],self.data_dir)}
         elif path == '/api/exports':
             number = self.integer(body.get('session_id'), default=0)
             with self.store() as store:
@@ -459,7 +480,7 @@ class AdminApp:
                     os.fsync(stream.fileno())
                 os.replace(temporary, self.data_dir / 'deepseek_key.txt')
             save_config(self.data_dir, config)
-            if not edition.offline(self.data_dir) and "nickname" in body:
+            if "nickname" in body:
                 registry.setup(self.data_dir,str(body["nickname"]))
         return self.config_view()
 
@@ -477,11 +498,7 @@ class AdminApp:
             if method not in ('GET', 'POST'):
                 raise HTTPError(405, '请求方法不支持。')
             query = {k: v[0] for k, v in parse_qs(env.get('QUERY_STRING', ''), max_num_fields=20).items()}
-            if method == 'POST' and path == '/api/device-sync' and registry.operator(self.data_dir):
-                if env.get('HTTP_ORIGIN'):
-                    raise HTTPError(403, '不接受浏览器登记。')
-                result = registry.receive(self.data_dir,env.get('HTTP_X_ZY_DEVICE',''),self.body(env))
-            elif method == 'POST':
+            if method == 'POST':
                 if env.get('HTTP_ORIGIN') != self.origin:
                     raise HTTPError(403, '来源校验失败，请从后台页面发起操作。')
                 body = self.body(env)
@@ -522,8 +539,8 @@ class AdminApp:
                     with self.store() as store:
                         exchange = store.get_exchange(self.integer(path.split('/')[-1]))
                         answer = exchange['answer'] or ''
-                        cached = store.db.execute('SELECT url,png FROM illustrations WHERE job_id=?',
-                                                  (exchange['job_id'],)).fetchone()
+                        from .transfer import cached as cached_image
+                        cached=cached_image(store.db,exchange)
                     renderer = Renderer(load_config(self.data_dir))
                     renderer.hosts = []  # History never contacts third-party image servers.
                     renderer.cached_image = cached

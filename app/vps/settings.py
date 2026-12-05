@@ -95,7 +95,12 @@ def update_config(data_dir, changes, revision=None):
             raise ConfigError('配置已被其他操作修改，请刷新后再保存')
         if set(changes) - set(DEFAULTS):
             raise ConfigError('包含未知配置字段')
-        if not edition.developer(data_dir) and any(k in changes and changes[k] != v for k,v in edition.FIXED.items()):
+        from .registry import policy
+        remote=policy(data_dir)
+        for key,field in (("daily_use_limit","quota"),("system_prompt","prompt")):
+            if remote.get(field) is not None and key in changes and changes[key]!=remote[field]:
+                raise ConfigError("该设置由管理员指定")
+        if not edition.developer(data_dir) and any(k in changes and changes[k] != config[k] for k in edition.FIXED):
             raise ConfigError("分发版固定每日 10 次、北京时间及高中答疑规则")
         config.update(changes)
         validate(config)
@@ -109,6 +114,15 @@ def save_config(data_dir, config):
     if path.exists() and not edition.developer(data_dir):
         previous = json.loads(path.read_text(encoding="utf-8-sig"))
         stored.update({k: previous[k] for k in edition.FIXED if k in previous})
+    from .registry import policy
+    remote=policy(data_dir)
+    for key,field in (("system_prompt","prompt"),("daily_use_limit","quota")):
+        if remote.get(field) is not None:
+            previous=json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
+            stored[key]=previous.get(key,DEFAULTS[key])
+    if remote.get("banned"):
+        previous=json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
+        stored["worker_enabled"]=previous.get("worker_enabled",True)
     atomic_json(path, stored)
 
 
@@ -180,6 +194,11 @@ def load_config(data_dir):
             raise ConfigError("ai_config.json 不是有效的 JSON 对象") from None
     if not edition.developer(data_dir):
         config.update(edition.FIXED)
+    from .registry import policy
+    remote=policy(data_dir)
+    if remote.get("quota") is not None:config["daily_use_limit"]=remote["quota"]
+    if remote.get("prompt") is not None:config["system_prompt"]=remote["prompt"]
+    if remote.get("banned"):config["worker_enabled"]=False
     return validate(config)
 
 

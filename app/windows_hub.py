@@ -50,6 +50,8 @@ class Account(AdminApp):
 class Hub(AdminApp):
     def __init__(self,data,origin=ORIGIN):
         super().__init__(data,origin)
+        from hub_archive import Archives
+        self.archives=Archives(self)
         self.lock=threading.RLock()
         self.accounts={}
         self.running={}
@@ -74,6 +76,10 @@ class Hub(AdminApp):
     def mutate(self,path,body,session):
         if path.startswith("/api/auth/"):
             return super().mutate(path,body,session)
+        if path=="/api/archive-upload":return self.archives.upload(body,session),[]
+        if path=="/api/archives":
+            if not body.get("action"):return self.archives.list(),[]
+            return self.archives.start(body["action"],body.get("name")),[]
         if path!="/api/accounts":
             raise HTTPError(404,"请选择账号")
         with self.lock:
@@ -124,6 +130,15 @@ class Hub(AdminApp):
                     rows.append(dict(v,id=k,error=True))
             return dict(rows=rows,id=key),[]
 
+    def download(self,path):
+        prefix="/api/files/archives/"
+        if path.startswith(prefix):
+            name=self.archives.valid(path[len(prefix):])
+            file=self.archives.root/name
+            if file.is_symlink() or not file.is_file():raise HTTPError(404,"备份不存在")
+            return file,[("Content-Disposition",'attachment; filename="'+name+'"')]
+        raise HTTPError(404,"文件不存在")
+
     def __call__(self,env,start_response):
         path=env["PATH_INFO"]
         m=re.fullmatch("/u/([a-f0-9]{32})(/.*)",path)
@@ -132,7 +147,7 @@ class Hub(AdminApp):
             if m[2].startswith("/api/auth/"):
                 return super().__call__(env,start_response)
             return self.account(m[1])(env,start_response)
-        if path in ("/","/app.js","/app.css","/api/status","/api/accounts") or path.startswith("/api/auth/"):
+        if path in ("/","/app.js","/app.css","/api/status","/api/accounts","/api/archives","/api/archive-upload") or path.startswith(("/api/auth/","/api/files/archives/")):
             return super().__call__(env,start_response)
         start_response("404 Not Found",[("Content-Type","application/json")])
         return [b'{"error":"Account unavailable"}']
@@ -162,6 +177,13 @@ class Hub(AdminApp):
 
 def main():
     os.environ.pop("DEEPSEEK_API_KEY",None)
+    if "--cloud-archive" in sys.argv:
+        from hub_archive import run_account
+        try:run_account(sys.argv[-2],Path(sys.argv[-1]))
+        except Exception as exc:
+            print(str(exc)[:180] if isinstance(exc,ValueError) else type(exc).__name__)
+            return 1
+        return 0
     if "--check" in sys.argv:
         import windows_ai
         return windows_ai.main()
@@ -172,10 +194,24 @@ def main():
             stop.set()
         threading.Thread(target=watch_parent,daemon=True).start()
         return ai_worker.main([],stop)
-    data=Path(os.environ.get("ZY_HUB_DIR") or Path.home()/".zhongyu-hub")
+    import hub_boot
+    if "--install-boot" in sys.argv:
+        legacy=Path(sys.argv[sys.argv.index("--install-boot")+1])
+        return hub_boot.install(legacy)
+    boot="--boot-service" in sys.argv
+    installed=hub_boot.machine_dir()/"data"
+    if "--open" in sys.argv:
+        webbrowser.open(ORIGIN)
+        return
+    data=installed if boot else Path(os.environ.get("ZY_HUB_DIR") or (installed if installed.exists() else Path.home()/".zhongyu-hub"))
     data.mkdir(parents=True,exist_ok=True)
     admin.COOKIE="zy_hub"
     app=Hub(data)
+    if "--open-setup" in sys.argv:
+        with app.auth() as db: configured=bool(app.setting(db,"password"))
+        link=ORIGIN if configured else app.setup_link()
+        webbrowser.open(link)
+        return
     if "--reset-access" in sys.argv:
         print(app.setup_link(reset=True))
         return
@@ -183,12 +219,12 @@ def main():
     with instance_lock(data):
         server=create_server(app,host="127.0.0.1",port=18766,max_request_body_size=65536)
         with app.auth() as db:ready=bool(app.setting(db,"password"))
-        url=ORIGIN if ready else app.setup_link()
-        print(url,flush=True)
+        url=ORIGIN if ready or boot else app.setup_link()
+        if not boot:print(url,flush=True)
         stop=threading.Event()
         manager=threading.Thread(target=app.supervise,args=(stop,),daemon=True)
         manager.start()
-        if "--background" not in sys.argv:webbrowser.open(url)
+        if not boot and "--background" not in sys.argv:webbrowser.open(url)
         ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)
         try:
             server.run()

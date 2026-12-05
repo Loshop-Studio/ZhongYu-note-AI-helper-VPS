@@ -306,6 +306,24 @@ class Worker:
         with credentials_lock(self.data_dir):
             return self._cycle()
 
+    def apply_folder_name(self,channel,folder):
+        from .settings import configuration_lock
+        request_file=self.data_dir/"folder-name.json"
+        if not request_file.exists():return
+        with configuration_lock(self.data_dir):
+            request=json.loads(request_file.read_text("utf8"))
+        if request["folder"]!=folder or request["parent"]!=self.config["work_dir"]:return
+        items=channel.children(request["parent"])
+        current=next((n for n in items if str(n.get("fileId"))==folder and str(n.get("type"))=="0"),None)
+        if not current:raise ValueError("找不到绑定的助手目录")
+        name=request["name"]
+        if current["fileName"]!=name:
+            name=channel.rename_folder(request["parent"],folder,current["fileName"],name)
+        if not name:raise ValueError("云端未确认文件夹改名")
+        self.update("control_subdir",name)
+        with configuration_lock(self.data_dir):
+            if json.loads(request_file.read_text("utf8"))==request:request_file.unlink()
+
     def _cycle(self):
         self.config = load_config(self.data_dir)
         apply_timezone(self.config)
@@ -324,6 +342,7 @@ class Worker:
         folder = channel.resolve(self.config)
         if self.config["control_dir"] != folder:
             self.update("control_dir", folder)
+        self.apply_folder_name(channel,folder)
         items = sorted(channel.children(folder),key=lambda n:str(n.get("createTime") or ""))
         # Retire the legacy inbox without deleting any cloud notes or exchanges.
         with self.store.db as db:

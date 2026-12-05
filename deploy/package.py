@@ -5,7 +5,7 @@ import tarfile
 
 root = Path(__file__).resolve().parents[1]
 files = [root / name for name in (
-    "LICENSE", "README.md", "tests/test_features.py", "tests/test_protocols.py", "tests/test_registry.py", "docs/images/auto-image.png", "docs/images/registry.png", "docs/images/functions.png", "docs/images/refraction.png", "docs/images/formulas.png", "docs/images/connect.png", "README_VPS.md", "requirements-vps.txt", "Dockerfile", "compose.yml",
+    "LICENSE", "README.md", "tests/test_features.py", "tests/test_protocols.py", "tests/test_registry.py", "tests/test_transfer.py", "docs/images/auto-image.png", "docs/images/hub-backup.png", "docs/images/functions.png", "docs/images/refraction.png", "docs/images/formulas.png", "docs/images/connect.png", "README_VPS.md", "requirements-vps.txt", "Dockerfile", "compose.yml",
     ".dockerignore", ".gitattributes", "app/ai_worker.py", "app/zy_client.py", "app/zy_upload.py",
     "deploy/install.sh", "deploy/setup.py", "deploy/zhongyu-ai.service", "deploy/package.py", "tests/test_vps.py", "tests/test_history.py",
     "app/admin_server.py", "deploy/zhongyu-admin.service", "tests/test_admin.py", "tests/test_installer.py",

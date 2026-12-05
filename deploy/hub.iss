@@ -1,10 +1,12 @@
 [Setup]
 AppId=ZhongYuNoteHub
 AppName=中育云笔记多账户管理台
-AppVersion=2.5.0
+AppVersion=2.6.0
 AppPublisher=nickfox395
-DefaultDirName={localappdata}\Programs\ZhongYuHub
-PrivilegesRequired=lowest
+DefaultDirName={autopf}\ZhongYuHub
+UsePreviousAppDir=no
+DisableDirPage=yes
+PrivilegesRequired=admin
 #ifdef Legacy
 #define Target "Win7-x86"
 MinVersion=6.1sp1
@@ -22,15 +24,34 @@ CloseApplications=yes
 RestartApplications=no
 UninstallDisplayIcon={app}\ZhongYuHub.exe
 
-[Tasks]
-Name: "startup"; Description: "登录 Windows 后自动启动"; Flags: unchecked
-
 [Files]
+Source: "SetupHub.cmd"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\artifacts\{#Target}\ZhongYuHub\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{userprograms}\中育云笔记多账户"; Filename: "{app}\ZhongYuHub.exe"
-Name: "{userstartup}\中育云笔记多账户"; Filename: "{app}\ZhongYuHub.exe"; Parameters: "--background"; Tasks: startup; Flags: runminimized
+Name: "{commonprograms}\中育云笔记多账户"; Filename: "{app}\ZhongYuHub.exe"; Parameters: "--open"
+Name: "{commonprograms}\中育多账户首次设置"; Filename: "{app}\SetupHub.cmd"
 
 [Run]
-Filename: "{app}\ZhongYuHub.exe"; Description: "启动助手并打开管理台"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\ZhongYuHub.exe"; Parameters: "--open-setup"; Description: "设置管理员密码并打开管理台"; Flags: postinstall skipifsilent runascurrentuser
+
+[UninstallRun]
+Filename: "{sys}\schtasks.exe"; Parameters: "/End /TN ZhongYuHub"; Flags: runhidden
+Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ZhongYuHub /F"; Flags: runhidden
+
+[Code]
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var Code: Integer;
+begin
+  Exec(ExpandConstant('{sys}\schtasks.exe'), '/End /TN ZhongYuHub', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Result := '';
+end;
+procedure CurStepChanged(CurStep: TSetupStep);
+var Code: Integer;
+begin
+  if CurStep = ssPostInstall then begin
+    if not Exec(ExpandConstant('{app}\ZhongYuHub.exe'), '--install-boot "' + ExpandConstant('{%USERPROFILE}\.zhongyu-hub') + '"', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+      RaiseException('开机任务注册失败。请关闭正在运行的旧版一体机程序，再以管理员身份重新安装。');
+    DeleteFile(ExpandConstant('{userstartup}\中育云笔记多账户.lnk'));
+  end;
+end;
