@@ -26,7 +26,7 @@ def backup_database(db, target):
                 raise ValueError('backup_foreign_key_failed')
             # A portable backup is a single file, never a renamed database with orphan WAL files.
             dest.execute('PRAGMA journal_mode=DELETE')
-        with open(temporary, 'rb') as stream:
+        with open(temporary, 'rb+') as stream:
             os.fsync(stream.fileno())
         os.chmod(temporary, 0o600)
         os.replace(temporary, target)
@@ -130,6 +130,8 @@ class Archive:
                 answer = f'已创建并切换到会话 {number}：{title}。后续问题进入此会话。'
             elif action == 'switch':
                 row = self.session(int(value))
+                if self.db.execute("SELECT 1 FROM meta WHERE key LIKE 'session:%' AND value=?", (str(row['id']),)).fetchone():
+                    raise ValueError("请在该会话对应的子文件夹中继续提问")
                 self.db.execute('UPDATE meta SET value=? WHERE key=?', (str(row['id']), 'active_session'))
                 answer = f"已切换到会话 {row['id']}：{row['title']}。"
             elif action == 'clear':
@@ -146,7 +148,8 @@ class Archive:
         with self.db:
             current = self.db.execute('SELECT * FROM jobs WHERE id=?', (job['id'],)).fetchone()
             if current['session_id'] is None:
-                session = self.active_session()
+                bound = self.meta("session:" + current["folder"])
+                session = self.session(int(bound)) if bound else self.active_session()
                 self.db.execute('UPDATE jobs SET session_id=?,context_epoch=? WHERE id=?',
                                 (session['id'], session['context_epoch'], job['id']))
                 current = self.db.execute('SELECT * FROM jobs WHERE id=?', (job['id'],)).fetchone()

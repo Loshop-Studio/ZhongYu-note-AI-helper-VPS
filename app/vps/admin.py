@@ -20,6 +20,8 @@ from .archive import backup_database
 from .settings import (ConfigError, atomic_json, config_revision, configuration_lock,
                        load_config, load_credentials, load_key, update_config, validate, credentials_lock)
 from .state import Store
+from . import edition
+from .settings import validate_url, save_config
 
 LOG = logging.getLogger('zhongyu.admin')
 COOKIE = 'zy_admin'
@@ -166,7 +168,7 @@ class AdminApp:
             if not ok:
                 db.execute('INSERT INTO attempts VALUES (?,?)', (time.time(), peer))
                 db.commit()  # Failure counter must survive the HTTP exception.
-                raise HTTPError(401, '密码或激活链接无效，激活链接也可能已过期。')
+                raise HTTPError(401, '请登录或重新生成激活链接。' if activate else '密码不正确。')
             if activate:
                 salt = secrets.token_hex(16)
                 for key, value in {'salt': salt, 'password': password_hash(body['password'], salt)}.items():
@@ -199,12 +201,15 @@ class AdminApp:
             identity['deepseek_key_set'] = True
         except ConfigError:
             identity['deepseek_key_set'] = False
-        return {'config': config, 'revision': config_revision(config), 'credentials': identity}
+        with self.store() as store:
+            identity['bound'] = bool(store.meta('account'))
+        return {'tester': edition.developer(self.data_dir) and edition.grant(self.data_dir).get('code','').startswith('ZYT1-'),
+                'developer': edition.developer(self.data_dir), 'config': config, 'revision': config_revision(config), 'credentials': identity}
 
     def status(self):
         config = load_config(self.data_dir)
         with self.store() as store:
-            return {'enabled': config['worker_enabled'], 'phase': store.meta('worker_phase', 'unknown'),
+            return {'needs_setup': not (self.data_dir / 'zy_credentials.json').exists(), 'enabled': config['worker_enabled'], 'phase': store.meta('worker_phase', 'unknown'),
                     'last_poll': store.meta('last_poll'), 'last_started': store.meta('cycle_started'),
                     'last_finished': store.meta('cycle_finished'), 'last_error': store.meta('last_error', ''),
                     'jobs': store.counts(), 'active_session': dict(store.active_session()),
@@ -300,6 +305,11 @@ class AdminApp:
                 raise HTTPError(400, '更换模型服务地址请使用“账号与密钥”表单，并同时提供新密钥。')
             update_config(self.data_dir, changes, body['revision'])
             result = self.config_view()
+        elif path == '/api/upgrade':
+            from .upgrade import run
+            result = run(self.data_dir, body.get('target'))
+        elif path == '/api/edition':
+            result = edition.request(self.data_dir, body.get('signature'))
         elif path == '/api/credentials':
             result = self.save_credentials(body)
         elif path == '/api/control':
@@ -364,7 +374,22 @@ class AdminApp:
             config = load_config(self.data_dir)
             if body.get('revision') != config_revision(config):
                 raise HTTPError(409, '配置已变化，请刷新后再保存。')
-            creds = load_credentials(self.data_dir)
+            fresh = not (self.data_dir / 'zy_credentials.json').exists()
+            with self.store() as store:
+                bound = store.meta("account")
+            if fresh and bound:
+                raise HTTPError(400, "账号文件缺失，请从备份恢复")
+            creds = {} if fresh else load_credentials(self.data_dir)
+            if not bound and (fresh or body.get('userName', creds.get('userName')) != creds.get('userName')
+                              or body.get('apiBase', creds.get('apiBase')) != creds.get('apiBase')):
+                if not body.get('password') or not body.get('userName','').strip():
+                    raise HTTPError(400, "请填写中育账号和密码")
+                validate_url(body.get('apiBase'), '中育 API')
+                creds = {k:body[k] for k in ('userName','apiBase')}
+            if fresh:
+                if not body.get('deepseek_key','').strip():
+                    raise HTTPError(400, "请填写模型密钥")
+                config['worker_enabled'] = True
             if body.get('userName', creds['userName']) != creds['userName'] or body.get('apiBase', creds['apiBase']) != creds['apiBase']:
                 raise HTTPError(400, '历史已绑定当前中育账号和服务器，只能更新同账号密码。')
             password = body.get('password', '')
@@ -376,13 +401,23 @@ class AdminApp:
                 raise HTTPError(400, '模型密钥格式无效。')
             if base != config['deepseek_base_url'] and not key:
                 raise HTTPError(400, '更换模型服务地址必须同时填写新密钥。')
+            if os.environ.get("DEEPSEEK_API_KEY") and (key or base != config['deepseek_base_url']):
+                raise HTTPError(400, "请先移除服务环境中的 DEEPSEEK_API_KEY")
+            config['provider'] = body.get('provider', config['provider'])
+            config['model'] = body.get('model', config['model']).strip()
+            config['page_vision'] = body.get('page_vision', config['page_vision'])
             config['deepseek_base_url'] = base
             validate(config)
+            if password and any(not s.strip() or "你的" in s or "你们" in s
+                                for s in (creds["apiBase"],creds["userName"],password)):
+                raise HTTPError(400,"请填写有效的中育地址、账号和密码。")
             if password:
                 creds['password'] = password
                 atomic_json(self.data_dir / 'zy_credentials.json', creds)
                 (self.data_dir / 'token_cache.json').unlink(missing_ok=True)
             if key:
+                atomic_json(self.data_dir / "model_key_binding.json", {
+                    "base":base,"digest":hashlib.sha256(key.encode()).hexdigest()})
                 temporary = self.data_dir / 'deepseek_key.new'
                 fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
                 with os.fdopen(fd, 'w') as stream:
@@ -390,7 +425,7 @@ class AdminApp:
                     stream.flush()
                     os.fsync(stream.fileno())
                 os.replace(temporary, self.data_dir / 'deepseek_key.txt')
-            atomic_json(self.data_dir / 'ai_config.json', config)
+            save_config(self.data_dir, config)
         return self.config_view()
 
     def __call__(self, env, start_response):
@@ -443,6 +478,13 @@ class AdminApp:
                         result = dict(store.get_exchange(self.integer(path.split('/')[-1])))
                         result['images'] = json.loads(result['images'])
                         result['metadata'] = json.loads(result['metadata'])
+                elif re.fullmatch('/api/preview/[0-9]+', path):
+                    from .render import Renderer
+                    with self.store() as store:
+                        answer = store.get_exchange(self.integer(path.split('/')[-1]))['answer'] or ''
+                    renderer = Renderer(load_config(self.data_dir))
+                    renderer.hosts = []  # History never contacts third-party image servers.
+                    result = renderer.paginate(answer)
                 elif path == '/api/files':
                     result = self.files()
                 elif path.startswith('/api/files/'):

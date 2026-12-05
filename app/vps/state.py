@@ -14,7 +14,7 @@ class AlreadyRunning(RuntimeError):
 
 @contextlib.contextmanager
 def instance_lock(data_dir):
-    import fcntl
+    from . import locks as fcntl
     with (Path(data_dir) / "worker.lock").open("a+") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -91,9 +91,19 @@ class Store(Archive):
         count = 0
         with self.db:
             for note in notes:
+                identity = job_key(folder, note)
+                if note.get("version") is not None:
+                    # Preserve legacy job IDs on first encounter. Detect later body-only saves.
+                    version = str(note["version"])
+                    key = "version:" + identity
+                    first_version = self.meta(key)
+                    if first_version is None:
+                        self.db.execute("INSERT INTO meta VALUES (?,?)", (key, version))
+                    elif version != first_version:
+                        identity = hashlib.sha256((identity + ":" + version).encode()).hexdigest()
                 cursor = self.db.execute(
                     "INSERT OR IGNORE INTO jobs(id,folder,note_id,question,status,created) VALUES (?,?,?,?,?,?)",
-                    (job_key(folder, note), folder, str(note["fileId"]), str(note.get("fileName") or ""),
+                    (identity, folder, str(note["fileId"]), str(note.get("fileName") or ""),
                      "ignored" if initial and ignore_existing else "pending", time.time()))
                 count += cursor.rowcount
             self.db.execute("INSERT OR REPLACE INTO meta VALUES (?,?)", ("initialized:" + folder, "1"))

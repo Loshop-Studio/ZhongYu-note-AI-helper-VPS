@@ -143,6 +143,8 @@ class Installer:
         for module in ('ai_worker.py', 'admin_server.py', 'zy_client.py', 'zy_upload.py'):
             shutil.copy2(self.source / 'app' / module, self.release / 'app' / module)
         shutil.copy2(self.source / 'requirements-vps.txt', self.release)
+        shutil.copy2(self.source / 'deploy/install.sh', self.release)
+        (self.release / 'revision').write_text(self.args.revision)
         tools = self.base / 'tools'
         tools.mkdir(mode=0o755, exist_ok=True)
         uv = tools / 'bin/uv'
@@ -184,9 +186,12 @@ class Installer:
             os.chown(self.data, *self.data_owner)
         credentials, key = self.data / 'zy_credentials.json', self.data / 'deepseek_key.txt'
         if not credentials.exists() and not key.exists():
-            if self.args.non_interactive:
-                raise ValueError('缺少账号和密钥，需要在终端交互配置。')
-            self.app_run([self.release / 'app/ai_worker.py', '--configure'])
+            config_path = self.data / 'ai_config.json'
+            if not config_path.exists():
+                write(config_path, b'{"worker_enabled":false,"daily_use_limit":10}')
+                if self.data_owner:
+                    os.chown(config_path, *self.data_owner)
+            print('请在管理台填写中育账号和模型密钥。')
         elif not credentials.exists() or not key.exists():
             raise ValueError('账号或密钥文件不完整，请补齐后重试。')
         config_path = self.data / 'ai_config.json'

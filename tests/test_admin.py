@@ -46,6 +46,24 @@ class AdminTests(Base):
         self.csrf = result['data']['csrf']
         return token
 
+    def test_new_account_setup_in_locked_dashboard(self):
+        self.login()
+        (self.data / 'zy_credentials.json').unlink()
+        (self.data / 'deepseek_key.txt').unlink()
+        with patch("vps.edition.developer", return_value=False):
+            view = self.call('/api/config')['data']
+            self.assertEqual(view['config']['daily_use_limit'],10)
+            self.assertNotEqual(self.call('/api/config',dict(revision=view['revision'],
+                                 changes=dict(daily_use_limit=11)))['status'],200)
+            result = self.call('/api/credentials', dict(revision=view['revision'],
+                userName="user",apiBase="https://school.invalid",password="dummy",
+                deepseek_key="dummy-key-with-enough-characters",provider="qwen",
+                deepseek_base_url="https://qwen.invalid/v1",model="vl",page_vision=True))
+            self.assertEqual(result["status"],200)
+            self.assertTrue(result["data"]["credentials"]["deepseek_key_set"])
+            self.assertTrue(result["data"]["config"]["worker_enabled"])
+            self.assertNotIn("dummy",str(result))
+
     def test_every_data_endpoint_requires_authentication(self):
         for path in ['/api/status', '/api/history', '/api/history/1', '/api/config', '/api/sessions',
                      '/api/files', '/api/files/backups/x.sqlite3', '/api/audit']:

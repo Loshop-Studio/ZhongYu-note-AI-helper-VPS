@@ -40,13 +40,15 @@ def check(data_dir, config):
     from vps.render import Renderer
     from vps.worker import apply_timezone
     import zy_upload
-    load_credentials(data_dir)
-    load_key(data_dir)
+    ready = (data_dir / "zy_credentials.json").exists()
+    if ready:
+        load_credentials(data_dir)
+        load_key(data_dir)
     apply_timezone(config)
     renderer = Renderer(config)
     templates = zy_upload.load_templates()
-    print(json.dumps({"config": "ok", "credentials": "present (not authenticated)",
-                      "api_key": "present (not authenticated)", "templates": len(templates),
+    print(json.dumps({"config": "ok", "credentials": "present (not authenticated)" if ready else "pending",
+                      "api_key": "present (not authenticated)" if ready else "pending", "templates": len(templates),
                       "font": renderer.font_path, "timezone": config["timezone"],
                       "network_calls": 0}, ensure_ascii=False, indent=2))
 
@@ -131,8 +133,8 @@ def main(argv=None):
             if args.configure:
                 configure(data_dir)
                 return 0
-            check(data_dir, config)
             if args.check:
+                check(data_dir, config)
                 return 0
             from vps.worker import Worker, error_code
             stop = threading.Event()
@@ -143,6 +145,7 @@ def main(argv=None):
             try:
                 worker = Worker(data_dir, store, stop)
                 while not stop.is_set():
+                    started = time.monotonic()
                     failed = False
                     cycle_error = ''
                     store.set_meta('cycle_started', datetime_module.datetime.now(datetime_module.timezone.utc).isoformat())
@@ -172,7 +175,8 @@ def main(argv=None):
                     def revision():
                         return tuple(p.stat().st_mtime_ns if p.exists() else 0 for p in watches)
                     observed = revision()
-                    deadline = time.monotonic() + worker.config['poll_interval_seconds']
+                    interval = worker.config['poll_interval_seconds']
+                    deadline = time.monotonic() + interval if failed else max(started + interval, time.monotonic() + 2)
                     while not stop.is_set() and time.monotonic() < deadline:
                         stop.wait(min(2, max(0, deadline - time.monotonic())))
                         if revision() != observed:

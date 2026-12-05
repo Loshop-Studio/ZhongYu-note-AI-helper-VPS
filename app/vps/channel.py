@@ -12,7 +12,7 @@ REPLY_PREFIXES = ("AI回复", "【电脑】")
 
 def is_question(note):
     return (str(note.get("type")) != "0" and bool(note.get("fileId"))
-            and not note.get("wasDeleted") and not note.get("isDeleted")
+            and not note.get("isRecycleBin") and not note.get("shared") and not note.get("wasDeleted") and not note.get("isDeleted")
             and not str(note.get("fileName") or "").startswith(REPLY_PREFIXES))
 
 
@@ -52,6 +52,23 @@ class Channel:
             raise ValueError("无效的提问文件夹")
         return folder
 
+    def rename_folder(self, parent, folder, original, title):
+        items = self.children(parent)
+        row = next((n for n in items if str(n.get("fileId")) == folder), None)
+        if not row or row.get("fileName") != original:
+            return  # A manual rename or a previous successful write wins.
+        payload = dict(parentId=parent, fileId=folder, fileName=original, type="0",
+                       fileUrl=row.get("fileUrl") or "")
+        zy_upload._check_index(items, payload)
+        taken = {n.get("fileName") for n in items if n is not row}
+        candidate, i = title, 1
+        while candidate in taken:
+            i += 1
+            candidate = f"{title} ({i})"
+        payload["fileName"] = candidate
+        zy_upload._write_index(self.cli, payload)
+        zy_upload._check_index(self.children(parent), payload)
+
     def images(self, note_id, limit):
         found = []
         for resource in self.cli.get_resources(note_id):
@@ -63,10 +80,16 @@ class Channel:
                     or parts.username or parts.password or len(url) > 8192):
                 continue
             name = parts.path.rsplit("/", 1)[-1].lower()
-            if name == "screenshot.png" or not name.endswith((".png", ".jpg", ".jpeg", ".webp", ".gif")):
+            if not name.endswith((".png", ".jpg", ".jpeg", ".webp", ".gif")):
                 continue
-            found.append((int(resource.get("pageIndex") or 0), int(resource.get("resourceType") or 0), url))
-        return list(dict.fromkeys(url for _, _, url in sorted(found)))[:limit]
+            preview = name == "screenshot.png" or str(resource.get("resourceType")) == "2"
+            if preview and str(resource.get("md5")).upper() in (
+                    "3F5CEDB9706E1A6FC2999EEC5E116252", "538BC7AC54289E9EAA758C50A006AE59"):
+                continue
+            found.append((int(resource.get("pageIndex") or 0), not preview, url))
+        previews = {page for page, attachment, _ in found if not attachment}
+        return list(dict.fromkeys(url for page, attachment, url in sorted(found)
+                                  if not attachment or page not in previews))[:limit]
 
     def upload(self, paths, name, folder, created, *, delivery_key=None):
         file_id = uuid.uuid5(uuid.NAMESPACE_URL, f"zhongyu-ai:{folder}:{delivery_key or name}").hex

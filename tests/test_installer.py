@@ -153,6 +153,10 @@ class InstallerTests(unittest.TestCase):
         return output.getvalue()
 
     def seed_history(self, instance):
+        self.assertFalse((instance.data / "zy_credentials.json").exists())
+        (instance.data / "zy_credentials.json").write_text(json.dumps(dict(
+            apiBase="https://example.invalid",userName="offline",password="fake")))
+        (instance.data / "deepseek_key.txt").write_text("offline-test-key-not-real")
         sys.path.insert(0, str(ROOT / 'app'))
         from vps.state import Store
         store = Store(instance.data / 'worker.sqlite3')
@@ -234,12 +238,12 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(db.execute('SELECT count(*) FROM daily_uses').fetchone()[0], 1)
             self.assertIsNone(db.execute("SELECT 1 FROM sqlite_master WHERE name='failed_migration'").fetchone())
 
-    def test_failed_first_install_can_be_retried_with_saved_credentials(self):
+    def test_failed_first_install_can_be_retried_before_setup(self):
         first = self.make_installer()
         self.fail_health = True
         with self.assertRaises(RuntimeError):
             self.install(first)
-        self.assertTrue((first.data / 'zy_credentials.json').exists())
+        self.assertFalse((first.data / 'zy_credentials.json').exists())
         self.assertFalse(first.current.exists())
         self.fail_health = False
         retry = self.make_installer()

@@ -548,8 +548,13 @@ def upload_note_page(cli, image_path, note_name, parent_id="0", progress=print,
                      f"{user_id}/note/{custom_file_id}/{page_hash}")
         entries = [(rel, rel, typ, page[rel], "application/octet-stream") for rel, _, typ in TEMPLATE_RESOURCES]
         entries.append(("res/image/" + IMG_FILENAME, IMG_FILENAME, 0, image, content_type))
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            uploads = [pool.submit(oss_put, sts, prefix + remote, blob, content_type=mime)
+                       for _, remote, _, blob, mime in entries]
+            for upload in uploads:
+                upload.result()
         for local, remote, typ, blob, mime in entries:
-            oss_put(sts, prefix + remote, blob, content_type=mime)
             resource_list.append({
                 "id": f"{page_base}/{local}", "fileId": custom_file_id, "pageName": page_base,
                 "pageIndex": index, "md5": hashlib.md5(blob).hexdigest().upper(),

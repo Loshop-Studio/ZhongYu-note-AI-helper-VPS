@@ -9,7 +9,13 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
+from . import edition
+
 DEFAULTS = {
+    "provider": "deepseek",
+    "page_vision": True,
+    "reply_images": False,
+    "image_hosts": "upload.wikimedia.org",
     "worker_enabled": True,
     "timezone": "Asia/Shanghai",
     "control_dir": "",
@@ -17,11 +23,11 @@ DEFAULTS = {
     "work_dir": "0",
     "create_folder": True,
     "ignore_existing_on_first_run": True,
-    "poll_interval_seconds": 60,
+    "poll_interval_seconds": 15,
     "max_jobs_per_poll": 5,
     "max_attempts": 3,
     "max_ai_requests_per_day": 200,
-    "daily_use_limit": 6,
+    "daily_use_limit": 10,
     "max_tokens": 4000,
     "thinking": "off",
     "web_search": True,
@@ -34,12 +40,8 @@ DEFAULTS = {
     "font_regular": "",
     "font_bold": "",
     "font_symbols": "",
-    "system_prompt": (
-        "你是中育云笔记中的学习助手。准确回答问题，题目给出清晰的解题步骤，"
-        "看不清的图片应说明，不要猜造题目。没有搜索证据时不要声称联网查证。"
-        "用中文，适合小屏阅读，使用简洁段落。数学使用 Unicode 符号和普通文本，"
-        "不要使用 LaTeX、Markdown 表格或代码围栏。你没有电脑控制和命令执行能力。"
-    ),
+    "system_prompt": edition.PROMPT,
+
 }
 
 
@@ -69,7 +71,7 @@ def config_revision(config):
 
 @contextlib.contextmanager
 def configuration_lock(data_dir):
-    import fcntl
+    from . import locks as fcntl
     with (Path(data_dir) / 'configuration.lock').open('a+') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield
@@ -77,7 +79,7 @@ def configuration_lock(data_dir):
 
 @contextlib.contextmanager
 def credentials_lock(data_dir, exclusive=False, blocking=True):
-    import fcntl
+    from . import locks as fcntl
     with (Path(data_dir) / 'credentials.lock').open('a+') as lock:
         mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
         fcntl.flock(lock, mode | (0 if blocking else fcntl.LOCK_NB))
@@ -91,10 +93,21 @@ def update_config(data_dir, changes, revision=None):
             raise ConfigError('配置已被其他操作修改，请刷新后再保存')
         if set(changes) - set(DEFAULTS):
             raise ConfigError('包含未知配置字段')
+        if not edition.developer(data_dir) and any(k in changes and changes[k] != v for k,v in edition.FIXED.items()):
+            raise ConfigError("分发版固定每日 10 次、北京时间及高中答疑规则")
         config.update(changes)
         validate(config)
-        atomic_json(Path(data_dir) / 'ai_config.json', config)
+        save_config(data_dir, config)
         return config
+
+
+def save_config(data_dir, config):
+    path = Path(data_dir) / 'ai_config.json'
+    stored = dict(config)
+    if path.exists() and not edition.developer(data_dir):
+        previous = json.loads(path.read_text(encoding="utf-8-sig"))
+        stored.update({k: previous[k] for k in edition.FIXED if k in previous})
+    atomic_json(path, stored)
 
 
 def validate_url(value, field):
@@ -106,6 +119,10 @@ def validate_url(value, field):
 
 
 def validate(config):
+    if config["provider"] not in ("deepseek", "qwen", "siliconflow", "compatible"):
+        raise ConfigError("未知模型厂商")
+    if type(config["page_vision"]) is not bool or type(config["reply_images"]) is not bool:
+        raise ConfigError("图片选项无效")
     limits = {
         "poll_interval_seconds": (15, 3600), "max_jobs_per_poll": (1, 20),
         "max_attempts": (1, 10), "max_ai_requests_per_day": (1, 10000),
@@ -124,7 +141,7 @@ def validate(config):
     if config["thinking"] not in ("off", "low", "high", "max"):
         raise ConfigError("thinking 必须为 off、low、high 或 max")
     for key in ("control_dir", "work_dir", "control_subdir", "model", "system_prompt",
-                "timezone", "font_regular", "font_bold", "font_symbols"):
+                "timezone", "font_regular", "font_bold", "font_symbols", "image_hosts"):
         if not isinstance(config[key], str):
             raise ConfigError(key + " 必须为字符串")
         if len(config[key]) > (12000 if key == 'system_prompt' else 2048):
@@ -152,11 +169,15 @@ def load_config(data_dir):
             unknown = set(value) - set(DEFAULTS)
             if unknown:
                 raise ConfigError("未知配置字段：" + ", ".join(sorted(unknown)))
+            if "daily_use_limit" not in value:
+                config["daily_use_limit"] = 6  # Historical pre-limit developer settings
             config.update(value)
         except (json.JSONDecodeError, UnicodeError, ValueError) as exc:
             if isinstance(exc, ConfigError):
                 raise
             raise ConfigError("ai_config.json 不是有效的 JSON 对象") from None
+    if not edition.developer(data_dir):
+        config.update(edition.FIXED)
     return validate(config)
 
 
@@ -182,6 +203,12 @@ def load_key(data_dir):
             value = (Path(data_dir) / "deepseek_key.txt").read_text(encoding="utf-8-sig").strip()
         except OSError:
             pass
+    binding = Path(data_dir) / "model_key_binding.json"
+    if binding.exists():
+        pair = json.loads(binding.read_text(encoding="utf-8"))
+        if (load_config(data_dir)["deepseek_base_url"].rstrip("/") != pair["base"] or
+                hashlib.sha256(value.encode()).hexdigest() != pair["digest"]):
+            raise ConfigError("模型地址与密钥不匹配，请在后台重新保存")
     if len(value) < 20 or any(c.isspace() for c in value) or value.upper() in ("REPLACE_ME", "PASTE_HERE"):
         raise ConfigError("缺少 DeepSeek 密钥；请运行 --configure 或设置 DEEPSEEK_API_KEY")
     return value

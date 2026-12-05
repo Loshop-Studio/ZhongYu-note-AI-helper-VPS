@@ -1,6 +1,7 @@
 """Polling and durable delivery. All external operations are injectable for offline tests."""
 import datetime as dt
 import json
+import re
 import logging
 import os
 from pathlib import Path
@@ -18,8 +19,8 @@ LOG = logging.getLogger("zhongyu.ai")
 HELP = """中育云笔记 AI 助手
 
 在本文件夹新建笔记，把问题写在标题中；图片题请在笔记中附图。
-每日使用上限由管理员设置（含指令），超额消息静默跳过，零点恢复额度。
-正文中的手写文字不作为文本直接读取，请附清晰图片。
+分发版每日 10 次，开发版可设置（含指令），超额消息静默跳过，零点恢复额度。
+视觉模型可识别同步页面上的手写和文字。新建子文件夹开启独立对话。
 
 /搜索 问题：搜索网页后整理回答，并列出来源
 /新对话 名称：创建并切换会话
@@ -31,7 +32,7 @@ HELP = """中育云笔记 AI 助手
 /导出会话 编号：在服务器生成 Markdown 和 JSON 文件
 /状态：查看轮询间隔、模型、待处理数量
 /余额：查询 DeepSeek 账户余额
-/频率 3：每轮处理完后等待 3 分钟（1～60）
+/频率 3：设置检查间隔为 3 分钟（1～60）
 /上限 4000：设置单次输出 token 上限（200～8192）
 /思考 关、低、标准、最高：调整思考强度
 /开启搜索、/关闭搜索：启停搜索指令
@@ -180,8 +181,12 @@ class Worker:
             return
         attempts = self.store.start_attempt(job["id"])
         try:
-            question = job["question"].strip() or "请解读附图，并给出清晰的解题步骤。"
-            answer = self.command(question, job['id'])
+            question = job["question"].strip() or "请识别笔记中的问题并讲解相关知识点。"
+            child = self.store.meta("session:" + job["folder"])
+            if child and question.replace("／", "/", 1).split()[0] in ("/清空记忆","/切换会话","/新对话","/状态","/仪表盘"):
+                answer = f"当前文件夹对应独立会话 {child}。新建子文件夹即可开启新对话。"
+            else:
+                answer = self.command(question, job['id'])
             remember = answer is None
             metadata = {}
             if remember:
@@ -193,12 +198,28 @@ class Worker:
                 else:
                     query = parts[1] if search else question
                     job = self.store.begin_exchange(job, self.day(), self.config['model'])
-                    urls = channel.images(job["note_id"], self.config["max_images"])
+                    urls = channel.images(job["note_id"], self.config["max_images"]) if self.config["page_vision"] else []
                     self.store.exchange_images(job['id'], urls)
                     history = self.store.history(self.day(), self.config["history_turns"], self.config["history_chars"],
                                                  job['session_id'], job['context_epoch'], job['id'])
                     provider = self.provider()
+                    naming = child and self.store.meta("rename:" + job["folder"]) and not self.store.meta("label:" + job["folder"]) and not search
+                    generic = urls and re.fullmatch(r"(新建|新|未命名)?(云?笔记)?[0-9 _():.-]*", job["question"].strip())
+                    if naming or generic:
+                        query += "\n请先单独写一行“主题：”加简短的知识点名称，再换行回答。"
                     answer = provider.answer(query, urls, history, search=search)
+                    if naming or generic:
+                        first, _, rest = answer.partition("\n")
+                        label = job["question"] or first
+                        if first.startswith(("主题：", "主题:")) and rest.strip():
+                            label, answer = first[3:], rest.strip()
+                        label = re.sub(r"[^\w ·-]", "", label).strip()[:24] or "学习对话"
+                        if naming:
+                            self.store.set_meta("label:" + job["folder"], label)
+                        if generic and label:
+                            job = dict(job, question=label)
+                            with self.store.db as db:
+                                db.execute("UPDATE exchanges SET question=? WHERE job_id=?", (label,job["id"]))
                     info = getattr(provider, 'last_metadata', {})
                     metadata = info if isinstance(info, dict) else {}
             # Commit the generated answer before attempting any upload.
@@ -263,29 +284,81 @@ class Worker:
         apply_timezone(self.config)
         if not self.config['worker_enabled']:
             return True
+        if not (self.data_dir / "zy_credentials.json").exists():
+            self.config["worker_enabled"] = False
+            return True
+        load_key(self.data_dir)
         credentials = load_credentials(self.data_dir)
-        self.store.bind_account(credentials)
+        if self.store.meta("account"):
+            self.store.bind_account(credentials)
         renderer = self.renderer_factory(self.config)
         channel = self.channel_factory(credentials)
+        self.store.bind_account(credentials)
         folder = channel.resolve(self.config)
         if self.config["control_dir"] != folder:
             self.update("control_dir", folder)
         items = channel.children(folder)
-        # Keep snapshots in chronological order where the server provides ISO timestamps.
-        questions = sorted((n for n in items if is_question(n)),
-                           key=lambda n: str(n.get("updateTime") or n.get("createTime") or ""))
-        count, baseline = self.store.discover(folder, questions, self.config["ignore_existing_on_first_run"])
-        if baseline:
-            LOG.info("initial_snapshot folder_ready=true ignored_existing=%d; create a NEW note now", count)
+        children = {str(n["fileId"]): str(n.get("fileName") or "新对话") for n in items
+                    if str(n.get("type")) == "0" and n.get("fileId") and str(n["fileId"]) not in ("0", folder)
+                    and not any(n.get(k) for k in ("isRecycleBin","isDeleted","wasDeleted","shared"))}
+        first = not self.store.meta("children:" + folder)
+        ignore = self.config["ignore_existing_on_first_run"]
+        if first:
+            for sub in children:
+                self.store.set_meta("old:" + sub, "1")
+            self.store.set_meta("children:" + folder, "1")
+        folders, ok = [], True
+        for sub in [folder, *children]:
+            if self.stop.is_set():
+                return True
+            try:
+                notes = items if sub == folder else channel.children(sub)
+            except Exception as exc:
+                LOG.warning("child_scan_failed code=%s", error_code(exc))
+                ok = False
+                continue
+            old = sub == folder or self.store.meta("old:" + sub)
+            if sub != folder and not self.store.meta("session:" + sub):
+                with self.store.db as db:
+                    number = db.execute("INSERT INTO sessions(title,created) VALUES (?,?)",
+                                        (children[sub][:80], time.time())).lastrowid
+                    db.execute("INSERT INTO meta VALUES (?,?)", ("session:" + sub, str(number)))
+                    if not old:
+                        db.execute("INSERT INTO meta VALUES (?,?)", ("rename:" + sub, children[sub]))
+            questions = sorted((n for n in notes if is_question(n)),
+                               key=lambda n: str(n.get("updateTime") or n.get("createTime") or ""))
+            self.store.discover(sub, questions, ignore and bool(old))
+            folders.append(sub)
         self.store.set_meta("last_poll", dt.datetime.now(dt.timezone.utc).isoformat())
-        self.store.silence_excess_pending(self.day(), folder, self.config["daily_use_limit"])
-        if not self.deliver(channel, folder, renderer):
-            return False
-        for job in self.store.pending(folder, self.config["max_jobs_per_poll"]):
-            if self.stop.is_set() or not load_config(self.data_dir)['worker_enabled']:
+        limit = self.config["max_jobs_per_poll"]
+        pending = []
+        for sub in folders:
+            self.store.silence_excess_pending(self.day(), sub, self.config["daily_use_limit"])
+            if self.deliver(channel, sub, renderer):
+                pending.extend(self.store.pending(sub, limit))
+            else:
+                ok = False
+        blocked = set()
+        for job in sorted(pending, key=lambda row: row["created"])[:limit]:
+            if self.stop.is_set() or not load_config(self.data_dir)["worker_enabled"]:
                 break
+            sub = job["folder"]
+            if sub in blocked:
+                continue
             self.prepare(job, channel, renderer)
-            if not self.deliver(channel, folder, renderer):
-                return False
-        self.store.silence_excess_pending(self.day(), folder, self.config["daily_use_limit"])
-        return True
+            if not self.deliver(channel, sub, renderer):
+                blocked.add(sub)
+                ok = False
+        for sub in folders:
+            self.store.silence_excess_pending(self.day(), sub, self.config["daily_use_limit"])
+            original = self.store.meta("rename:" + sub)
+            label = self.store.meta("label:" + sub)
+            if original and label and sub != folder:
+                try:
+                    channel.rename_folder(folder, sub, original, label)
+                    self.store.set_meta("rename:" + sub, "")
+                    with self.store.db as db:
+                        db.execute("UPDATE sessions SET title=? WHERE id=?", (label,self.store.meta("session:" + sub)))
+                except Exception as exc:
+                    LOG.warning("rename_deferred code=%s", error_code(exc))
+        return ok

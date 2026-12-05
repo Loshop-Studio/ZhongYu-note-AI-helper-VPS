@@ -41,6 +41,7 @@ class Renderer:
         self.title = ImageFont.truetype(bold, 72)
         self.footer = ImageFont.truetype(regular, 30)
         self.font_path = regular
+        self.hosts = config["image_hosts"].lower().replace(",", " ").split() if config["reply_images"] else []
 
     def font_for(self, ch):
         cp = ord(ch)
@@ -51,6 +52,9 @@ class Renderer:
         return self.font_for(ch).getlength(ch)
 
     def paginate(self, text):
+        if any(c in str(text) for c in "*_#$|~[\\>`-\n"):
+            from .rich import layout
+            return layout(self, str(text))
         lines = []
         for paragraph in str(text).replace("\r\n", "\n").replace("\r", "\n").expandtabs(4).split("\n"):
             buf, width = "", 0
@@ -75,6 +79,10 @@ class Renderer:
             draw.rounded_rectangle((LEFT, 80, LEFT + 14, 154), radius=7, fill="#1a94a0")
             draw.text((LEFT + 44, 69), "中育 AI 助手", font=self.title, fill="#262a30")
             draw.line((LEFT, 195, RIGHT, 195), fill="#dee4ea", width=3)
+            if lines and isinstance(lines[0], dict):
+                from .rich import paint
+                paint(self, img, draw, lines)
+                lines = []
             for i, line in enumerate(lines):
                 x, y = LEFT, TOP + i * LINE_HEIGHT
                 for ch in line:

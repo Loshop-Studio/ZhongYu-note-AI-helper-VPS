@@ -5,11 +5,11 @@ const state = {view:'overview', csrf:'', page:1, sessionPage:1, q:'', session:''
 let activation = new URLSearchParams(location.hash.slice(1)).get('activate');
 if (activation) history.replaceState(null, '', location.pathname);
 const views = {
-  overview:['总览','OVERVIEW','学习助手，一目了然。','查看运行情况，继续上一次思考。'],
-  history:['历史记录','HISTORY','让每一次思考，都有回响。','搜索和回看完整问答，历史不会因清空记忆而消失。'],
-  sessions:['会话管理','CONVERSATIONS','给不同的思考，留出空间。','按主题组织对话，每个会话拥有独立的上下文。'],
-  settings:['助手设置','PREFERENCES','按你的节奏，调整助手。','配置将在下一轮处理时生效，正在进行的任务会先完成。'],
-  files:['备份与导出','YOUR DATA','你的记录，随时带走。','下载完整对话或数据库备份，保留自己的学习积累。']
+  overview:['总览','OVERVIEW','助手总览','查看运行情况，继续上一次思考。'],
+  history:['历史记录','HISTORY','历史记录','搜索和回看完整问答，历史不会因清空记忆而消失。'],
+  sessions:['会话管理','CONVERSATIONS','学习会话','按主题组织对话，每个会话拥有独立的上下文。'],
+  settings:['助手设置','PREFERENCES','助手设置','配置将在下一轮处理时生效，正在进行的任务会先完成。'],
+  files:['备份与导出','YOUR DATA','备份与导出','下载完整对话或数据库备份，保留自己的学习积累。']
 };
 function toast(message, bad=false) { const el=$('#toast'); el.textContent=message; el.classList.toggle('bad',bad);el.hidden=false;clearTimeout(toast.timer);toast.timer=setTimeout(()=>el.hidden=true,5000); }
 async function api(path, body) {
@@ -24,6 +24,7 @@ function date(value) { if(!value)return '尚无记录'; const d=new Date(typeof 
 function bytes(n) { return n>1048576?(n/1048576).toFixed(1)+' MB':(n/1024).toFixed(1)+' KB'; }
 function empty(title,sub) {return `<div class="empty"><b>${esc(title)}</b>${esc(sub||'')}</div>`;}
 function phaseLabel(s) {
+  if(s.needs_setup)return ['待连接账号','warn'];
   const last=Date.parse(s.last_finished||s.last_started||'');
   if(!Number.isFinite(last)||Date.now()-last>Math.max(s.poll_seconds*2+180,300)*1000)return ['未收到近期心跳','warn'];
   if(!s.enabled)return ['已暂停处理','warn'];
@@ -65,10 +66,66 @@ async function sessionsView() {
 }
 const numericFields={poll_interval_seconds:['检查间隔（秒）',15,3600],max_jobs_per_poll:['每轮最多处理任务',1,20],max_attempts:['失败最多尝试次数',1,10],max_ai_requests_per_day:['每日模型请求上限',1,10000],daily_use_limit:['每日使用上限（条，含指令）',1,10000],max_tokens:['单次输出上限（token）',200,8192],request_timeout_seconds:['请求超时（秒）',10,300],history_turns:['带入模型的最近问答轮数',0,20],history_chars:['上下文字符上限',1000,30000],max_images:['每题最多图片数',1,3]};
 function field(key, value) {if(numericFields[key]){const [name,min,max]=numericFields[key];return `<label>${name}<input type="number" name="${key}" min="${min}" max="${max}" required value="${value}"></label>`;}return '';}
+const presets={
+  deepseek:['DeepSeek','https://api.deepseek.com','deepseek-flash'],
+  qwen:['阿里云百炼','https://dashscope.aliyuncs.com/compatible-mode/v1','qwen3-vl-plus'],
+  siliconflow:['硅基流动','https://api.siliconflow.cn/v1',''],
+  compatible:['自定义 Chat Completions','','']
+};
+function appearance(color){
+  if(!/^#[a-f0-9]{6}$/i.test(color))color='#7144bd';
+  document.documentElement.style.setProperty('--accent',color);
+  localStorage.themeColor=color;
+}
+appearance(localStorage.themeColor);
+document.addEventListener('change',e=>{
+  if(e.target.id==='accent')appearance(e.target.value);
+  if(e.target.name==='provider'){
+    const f=e.target.form.elements, [,base,model]=presets[e.target.value];
+    f.deepseek_base_url.value=base; f.model.value=model; f.deepseek_key.value='';
+  }
+});
+function connections(v){
+  const c=v.config,cr=v.credentials;
+  return `<section class="card settings-section"><details ${!cr.password_set?'open':''}><summary>首次使用 · 从连接到提问</summary>
+  <ol><li>填入学校的中育 API、账号和密码，选择模型并保存密钥。首次保存会启动助手。</li>
+  <li>等总览显示“运行正常”，在平板同步云笔记，打开 ${esc(c.control_subdir)}。</li>
+  <li>新建子文件夹开启对话。在里面新建笔记，用标题提问，或键入、手写问题后保存并同步。再同步一次查看回复。可以试问“画出 y=x² 和 y=2x，解释它们的变化趋势”。</li></ol></details></section>
+  <form id="credentials-form" class="card settings-section"><h2>连接中育与模型</h2>
+  <p>${cr.bound?'历史已绑定学校和账号。密码或密钥留空即保留。':'首次成功连接后，历史将绑定此学校和账号。'}</p>
+  <div class="form-grid">
+  <label>中育 API 地址<input type="url" name="apiBase" required ${cr.bound?'readonly':''} value="${esc(cr.apiBase)}" placeholder="填写学校提供的完整地址"></label>
+  <label>中育账号<input name="userName" required ${cr.bound?'readonly':''} value="${esc(cr.userName)}"></label>
+  <label>中育密码<input name="password" type="password" autocomplete="new-password" ${cr.password_set?'':'required'}></label>
+  <label>模型厂商<select name="provider">${Object.entries(presets).map(([k,p])=>`<option value="${k}" ${k===c.provider?'selected':''}>${p[0]}</option>`).join('')}</select></label>
+  <label>模型 API 地址<input name="deepseek_base_url" type="url" required value="${esc(c.deepseek_base_url)}"><small>兼容接口填到 /chat/completions 前，更换地址请填新密钥。百炼可填写工作空间专属地址。</small></label>
+  <label>模型 ID<input required name="model" value="${esc(c.model)}"></label>
+  <label>模型密钥<input type="password" name="deepseek_key" autocomplete="new-password" ${cr.deepseek_key_set?'':'required'}></label>
+  <label class="toggle"><input type="checkbox" name="page_vision" ${c.page_vision?'checked':''}>把页面发给视觉模型识别文字、手写和图片。纯文本模型请关闭。</label>
+  </div><div class="form-actions"><button class="primary" type="submit">${cr.password_set?'保存连接':'保存并启动'}</button></div></form>
+  <section class="card settings-section"><h2>${v.tester?'永久测试版 · 开发功能已解锁':v.developer?'开发版':'分发版 · 高中知识点答疑'}</h2>
+  <p>${v.developer?'可自定义提示词和次数。':'每天 10 次，北京时间零点重置。提示词固定。'} 问题与指令共用额度，超限静默跳过。</p>
+  <div class="actions">${v.developer?'':'<button data-action="edition">申请开发版</button>'}<button data-action="upgrade">检查更新</button>
+  <button data-action="purple">紫色</button><button data-action="white">白色</button><label>自定义主题色 <input type="color" id="accent" value="${esc(localStorage.themeColor)}"></label></div><small>深浅模式跟随系统。</small></section>`;
+}
+async function extras(action){
+  if(action==='edition'){
+    const r=await api('/api/edition',{});
+    openModal('申请开发版',`<form id="edition-form" class="dialog-form"><label>将申请码交给分发者<input readonly value="${esc(r.code)}"></label>
+    <label>粘贴收到的解锁码<input name="signature" required maxlength="128"></label><button type="submit">解锁</button></form>`);
+  }else if(action==='upgrade'){
+    const r=await api('/api/upgrade',{});
+    if(r.status==='active'||r.status==='activating')return toast('正在升级，稍后重新检查。');
+    if(r.current===r.latest)return toast('已是最新版本 '+r.current.slice(0,8));
+    if(confirm((r.status==='failed'?'上次升级失败。':'')+'从 '+r.current.slice(0,8)+' 升级到 '+r.latest.slice(0,8)+(r.status==='windows'?'？下载验证后请在本机完成安装。':'？将备份数据并短暂重启。'))){
+      await api('/api/upgrade',{target:r.latest});toast('已开始升级。稍后刷新并检查版本。');
+    }
+  }else{appearance(action==='white'?'#ffffff':'#7144bd');$('#accent').value=localStorage.themeColor;}
+}
 async function settingsView() {
   const v=await api('/api/config');state.config=v;const c=v.config,cr=v.credentials;
-  return `<form id="settings-form"><section class="card settings-section"><h2>模型与回答</h2><p>每日使用上限可在下方设置，含问题和指令，达到后静默跳过新消息。按设置时区在零点恢复额度。可在下方设置回答要求。</p><div class="form-grid"><label>模型名称<input name="model" required maxlength="100" value="${esc(c.model)}"></label><label>思考强度<select name="thinking">${[['off','关闭'],['low','低'],['high','标准'],['max','最高']].map(([k,n])=>`<option value="${k}" ${c.thinking===k?'selected':''}>${n}</option>`).join('')}</select></label>${field('max_tokens',c.max_tokens)}${field('max_images',c.max_images)}<label class="toggle full"><input name="web_search" type="checkbox" ${c.web_search?'checked':''}>启用 /搜索 指令</label><label class="full">回答风格与系统提示词（保存后对下一条问题生效）<textarea name="system_prompt" maxlength="12000" rows="4">${esc(c.system_prompt)}</textarea></label></div></section><section class="card settings-section"><h2>记忆与处理节奏</h2><p>上下文上限只影响发给模型的内容，不删除历史记录。</p><div class="form-grid">${['history_turns','history_chars','poll_interval_seconds','daily_use_limit','max_ai_requests_per_day'].map(k=>field(k,c[k])).join('')}</div><details class="details"><summary>高级配置：任务、笔记文件夹与渲染</summary><div class="form-grid">${['max_jobs_per_poll','max_attempts','request_timeout_seconds'].map(k=>field(k,c[k])).join('')}<label>时区<input name="timezone" required value="${esc(c.timezone)}"></label>${[['control_subdir','提问文件夹名称'],['control_dir','提问文件夹 ID'],['work_dir','父文件夹 ID'],['font_regular','正文字体路径（留空自动选择）'],['font_bold','粗体字体路径'],['font_symbols','符号字体路径']].map(([k,n])=>`<label>${n}<input name="${k}" value="${esc(c[k])}"></label>`).join('')}<label class="toggle"><input type="checkbox" name="create_folder" ${c.create_folder?'checked':''}>找不到文件夹时自动创建</label><label class="toggle"><input type="checkbox" name="ignore_existing_on_first_run" ${c.ignore_existing_on_first_run?'checked':''}>新文件夹首次扫描跳过已有笔记</label></div><p class="section-help">已绑定文件夹后，改名称不会改绑定；换文件夹时需要填写正确 ID，或清空 ID 后按名称查找。首次扫描选项不改变已登记任务。</p></details><div class="form-actions"><button class="primary" type="submit">保存助手设置</button></div></section></form>
-  <form id="credentials-form" class="card settings-section"><h2>账号与密钥</h2><p>已保存的密码和密钥不会回显。留空表示保持原值。</p><div class="form-grid"><label>中育账号<input name="userName" readonly value="${esc(cr.userName)}"></label><label>中育 API 地址<input name="apiBase" readonly value="${esc(cr.apiBase)}"></label><label>更新中育密码<input name="password" type="password" autocomplete="new-password" placeholder="${cr.password_set?'已设置，留空不修改':'未设置'}"></label><label>更新 DeepSeek 密钥<input name="deepseek_key" type="password" autocomplete="new-password" placeholder="${cr.deepseek_key_set?'已设置，留空不修改':'未设置'}"></label><label class="full">模型 API 根地址<input type="url" name="deepseek_base_url" required value="${esc(c.deepseek_base_url)}"><small>更换地址需同时输入新密钥；地址不要追加 /v1。更新前可先暂停处理，等待当前任务完成。</small></label></div><div class="form-actions"><button type="submit">保存账号配置</button></div></form><section class="card settings-section"><h2>后台访问</h2><p>管理员密码独立于中育账号和模型密钥。</p><button data-action="password">修改管理员密码</button></section>`;
+  return connections(v)+`<form id="settings-form"><section class="card settings-section"><h2>回答与配图</h2><div class="form-grid"><label class="toggle"><input type="checkbox" name="reply_images" ${c.reply_images?'checked':''}>允许从指定网站加载 AI 配图</label><label>可信图片域名（空格分隔）<input name="image_hosts" value="${esc(c.image_hosts)}"></label><label>思考强度<select name="thinking">${[['off','关闭'],['low','低'],['high','标准'],['max','最高']].map(([k,n])=>`<option value="${k}" ${c.thinking===k?'selected':''}>${n}</option>`).join('')}</select></label>${field('max_tokens',c.max_tokens)}${field('max_images',c.max_images)}<label class="toggle full"><input name="web_search" type="checkbox" ${c.web_search?'checked':''}>启用 /搜索（DeepSeek）</label><label class="full">回答风格与系统提示词（保存后对下一条问题生效）<textarea name="system_prompt" maxlength="12000" rows="4">${esc(c.system_prompt)}</textarea></label></div></section><section class="card settings-section"><h2>记忆与处理节奏</h2><p>上下文上限只影响发给模型的内容，不删除历史记录。</p><div class="form-grid">${['history_turns','history_chars','poll_interval_seconds','daily_use_limit','max_ai_requests_per_day'].map(k=>field(k,c[k])).join('')}</div><details class="details"><summary>高级配置：任务、笔记文件夹与渲染</summary><div class="form-grid">${['max_jobs_per_poll','max_attempts','request_timeout_seconds'].map(k=>field(k,c[k])).join('')}<label>时区<input name="timezone" required value="${esc(c.timezone)}"></label>${[['control_subdir','提问文件夹名称'],['control_dir','提问文件夹 ID'],['work_dir','父文件夹 ID'],['font_regular','正文字体路径（留空自动选择）'],['font_bold','粗体字体路径'],['font_symbols','符号字体路径']].map(([k,n])=>`<label>${n}<input name="${k}" value="${esc(c[k])}"></label>`).join('')}<label class="toggle"><input type="checkbox" name="create_folder" ${c.create_folder?'checked':''}>找不到文件夹时自动创建</label><label class="toggle"><input type="checkbox" name="ignore_existing_on_first_run" ${c.ignore_existing_on_first_run?'checked':''}>首次连接跳过旧笔记</label></div><p class="section-help">已绑定文件夹后，改名称不会改绑定；换文件夹时需要填写正确 ID，或清空 ID 后按名称查找。首次扫描选项不改变已登记任务。</p></details><div class="form-actions"><button class="primary" type="submit">保存助手设置</button></div></section></form>
+<section class="card settings-section"><h2>后台访问</h2><p>管理员密码独立于中育账号和模型密钥。</p><button data-action="password">修改管理员密码</button></section>`;
 }
 async function filesView(){const data=await api('/api/files');return `<div class="stack"><section class="card"><div class="card-header"><h2>会话导出</h2><small>Markdown · JSON</small></div>${data.exports.length?`<div class="table-scroll"><table class="file-table"><thead><tr><th>会话文件</th><th>导出时间</th><th>大小</th><th>下载</th></tr></thead><tbody>${data.exports.map(f=>`<tr><td>${esc(f.name.slice(0,48))}${f.name.length>48?'…':''}</td><td>${date(f.modified)}</td><td>${bytes(f.bytes)}</td><td><a href="/api/files/exports/${encodeURIComponent(f.name)}/conversation.md" download>Markdown ↗</a><a href="/api/files/exports/${encodeURIComponent(f.name)}/conversation.json" download>JSON ↗</a></td></tr>`).join('')}</tbody></table></div>`:empty('还没有导出文件','在「会话管理」中选择会话，点击导出。')}<p class="section-help">导出包含完整问答。图片保留原链接，尚未归档原图。</p></section><section class="card"><div class="card-header"><h2>数据库备份</h2><small>7 份日备份 · 4 份周备份</small></div>${data.backups.length?`<div class="table-scroll"><table class="file-table"><thead><tr><th>备份文件</th><th>生成时间</th><th>大小</th><th>下载</th></tr></thead><tbody>${data.backups.map(f=>`<tr><td>${esc(f.name)}</td><td>${date(f.modified)}</td><td>${bytes(f.bytes)}</td><td><a href="/api/files/backups/${encodeURIComponent(f.name)}" download>下载备份 ↗</a></td></tr>`).join('')}</tbody></table></div>`:empty('暂时没有备份','点击「立即备份」创建完整数据库快照。')}<p class="section-help">自动备份在服务运行时执行，手动备份不会自动删除。备份不包含外部账号配置文件。下载到其他设备，可避免备份与服务器一起丢失。</p></section></div>`;}
 const renderers={overview,history:historyView,sessions:sessionsView,settings:settingsView,files:filesView};
@@ -76,12 +133,36 @@ async function load(view=state.view) {
   if(!views[view])view='overview';state.view=view;const seq=++state.seq;
   const [name,kicker,title,subtitle]=views[view];$('#breadcrumb').textContent=name;$('#page-kicker').textContent=kicker;$('#page-title').textContent=title;$('#page-subtitle').textContent=subtitle;
   document.querySelectorAll('[data-view]').forEach(el=>el.classList.toggle('active',el.dataset.view===view));$('#page-actions').innerHTML=actions();$('#content').innerHTML='<div class="loading">正在读取…</div>';
-  try{const html=await renderers[view]();if(seq!==state.seq)return;$('#content').innerHTML=html;$('#page-actions').innerHTML=actions();}catch(e){if(seq===state.seq)$('#content').innerHTML=empty('暂时无法读取',e.message);toast(e.message,true);}
+  try{const html=await renderers[view]();if(seq!==state.seq)return;$('#content').innerHTML=html;
+    if(view==='settings'){
+      const fields=$('#settings-form').elements;
+      if(!state.config.developer)for(const key of ['daily_use_limit','system_prompt','timezone'])fields[key].disabled=true;
+      if(state.config.config.provider!=='deepseek'){fields.thinking.disabled=true;fields.web_search.disabled=true;}
+    }$('#page-actions').innerHTML=actions();}catch(e){if(seq===state.seq)$('#content').innerHTML=empty('暂时无法读取',e.message);toast(e.message,true);}
 }
 function showAuth(){state.csrf='';$('#app').hidden=true;$('#auth').hidden=false;$('#modal').close();if(!activation){$('#confirm-label').hidden=true;$('#login-form input[name=confirm]').required=false;$('#login-title').textContent='登录管理后台';$('#login-description').textContent='使用管理员密码，进入你的学习工作台。';$('#password-label').textContent='管理员密码';$('#login-submit').textContent='进入管理台 →';}}
-async function enter(session){state.csrf=session.csrf;$('#auth').hidden=true;$('#app').hidden=false;const s=await api('/api/status');updateStatus(s);await load(views[location.hash.slice(1)]?location.hash.slice(1):'overview');}
+async function enter(session){state.csrf=session.csrf;$('#auth').hidden=true;$('#app').hidden=false;const s=await api('/api/status');updateStatus(s);await load(s.needs_setup?'settings':views[location.hash.slice(1)]?location.hash.slice(1):'overview');}
 function openModal(title,html){$('#modal-title').textContent=title;$('#modal-body').innerHTML=html;$('#modal').showModal();}
-async function detail(id){const r=await api('/api/history/'+id);const sources=Array.isArray(r.metadata.sources)?r.metadata.sources:[];openModal('问答记录 #'+r.id,`<div class="record-meta">会话 #${r.session_id} · ${esc(r.day)} · ${esc(r.model||'旧版导入')}</div><div class="qa-block"><span>你的提问</span><pre>${esc(r.question)}</pre></div><div class="qa-block answer"><span>AI 回答</span><pre>${esc(r.answer||'尚未生成')}</pre></div>${sources.length?`<div class="sources">搜索来源：${sources.map(s=>{let u;try{u=new URL(s.url);}catch{return esc(s.title);}return ['http:','https:'].includes(u.protocol)?`<div><a href="${esc(u.href)}" target="_blank" rel="noopener noreferrer">${esc(s.title||s.url)} ↗</a></div>`:esc(s.title);}).join('')}</div>`:''}<p class="hint">${r.images.length?'此题包含 '+r.images.length+' 张图片，历史仅记录原链接。':''} ${r.metadata.usage?.total_tokens?'模型用量：'+Number(r.metadata.usage.total_tokens)+' token':''}</p><div class="form-actions"><button data-action="copy-answer" data-id="${r.id}">复制回答</button><button class="primary" data-action="export" data-id="${r.session_id}">导出此会话</button></div>`);}
+async function detail(id){const r=await api('/api/history/'+id);const sources=Array.isArray(r.metadata.sources)?r.metadata.sources:[];openModal('问答记录 #'+r.id,`<div class="record-meta">会话 #${r.session_id} · ${esc(r.day)} · ${esc(r.model||'旧版导入')}</div><div class="qa-block"><span>你的提问</span><pre>${esc(r.question)}</pre></div><div class="qa-block answer"><span>AI 回答</span><pre>${esc(r.answer||'尚未生成')}</pre></div>${sources.length?`<div class="sources">搜索来源：${sources.map(s=>{let u;try{u=new URL(s.url);}catch{return esc(s.title);}return ['http:','https:'].includes(u.protocol)?`<div><a href="${esc(u.href)}" target="_blank" rel="noopener noreferrer">${esc(s.title||s.url)} ↗</a></div>`:esc(s.title);}).join('')}</div>`:''}<p class="hint">${r.images.length?'此题包含 '+r.images.length+' 张图片，历史仅记录原链接。':''} ${r.metadata.usage?.total_tokens?'模型用量：'+Number(r.metadata.usage.total_tokens)+' token':''}</p><div class="form-actions"><button data-action="copy-answer" data-id="${r.id}">复制回答</button><button class="primary" data-action="export" data-id="${r.session_id}">导出此会话</button></div>`);
+  const target=$('.answer pre');
+  try {
+    const rows=await api('/api/preview/'+id);
+    target.replaceChildren();
+    for(const row of rows.flat()){
+      for(const [style,value] of (row.runs||[['normal',row]])){
+        const node=document.createElement(style==='png'?'img':style==='accent'?'b':'span');
+        if(style==='png'){
+          node.className='formula'; node.alt='公式或图像';
+          node.onload=()=>node.width=Math.max(1,Math.round(node.naturalWidth*0.24));
+          node.src='data:image/png;base64,'+value;
+        }else node.textContent=value;
+        target.append(node);
+      }
+      target.append(document.createElement('br'));
+    }
+  }catch{/* Keep the stored text available if preview fails. */}
+}
+
 function editDialog(action,id,title=''){
   const clear=action==='clear-context',password=action==='password';
   openModal(clear?'清空此会话的模型记忆':password?'修改管理员密码':action==='rename'?'重命名会话':'新建学习会话',`<form id="dialog-form" class="dialog-form" data-action="${action}" data-id="${id||''}">${clear?'<p>后续回答将从新的上下文起点开始。已经保存的问题和回答仍可查询、导出。</p>':password?'<label>当前密码<input name="current_password" type="password" required autocomplete="current-password"></label><label>新密码（至少 12 个字符）<input name="password" type="password" minlength="12" maxlength="256" required autocomplete="new-password"></label><label>确认新密码<input name="confirm" type="password" required autocomplete="new-password"></label>':`<label>会话名称<input name="title" maxlength="80" required value="${esc(title)}" placeholder="例如：数学错题、英语写作"></label><p class="hint">${action==='rename'?'修改名称不会影响历史。':'新建后将切换到此会话，后续云笔记提问会进入这里。'}</p>`}<div class="form-actions"><button type="button" data-action="close-modal">取消</button><button class="primary" type="submit">${clear?'确认清空记忆':'保存'}</button></div></form>`);
@@ -91,7 +172,8 @@ document.addEventListener('click',async e=>{
   const button=e.target.closest('button[data-action]');if(!button)return;const {action,id,kind,page,title}=button.dataset;
   button.disabled=true;
   try{
-    if(action==='detail')await detail(id);
+    if(['edition','upgrade','purple','white'].includes(action))await extras(action);
+    else if(action==='detail')await detail(id);
     else if(['new-session','rename','clear-context','password'].includes(action))editDialog(action,id,title);
     else if(action==='close-modal')$('#modal').close();
     else if(action==='switch'){await api('/api/sessions',{action:'switch',id:Number(id)});toast('已切换会话。');await load();}
@@ -111,9 +193,10 @@ document.addEventListener('submit',async e=>{
     const fields=Object.fromEntries(new FormData(form));
     if(form.id==='history-search'){state.q=fields.q;state.page=1;await load();}
     else if(form.id==='settings-form'){
-      const changes={};for(const el of form.elements){if(!el.name)continue;changes[el.name]=el.type==='checkbox'?el.checked:el.type==='number'?Number(el.value):el.value;}
+      const changes={};for(const el of form.elements){if(!el.name||el.disabled)continue;changes[el.name]=el.type==='checkbox'?el.checked:el.type==='number'?Number(el.value):el.value;}
       state.config=await api('/api/config',{changes,revision:state.config.revision});toast('助手设置已保存。');await load();
-    }else if(form.id==='credentials-form'){state.config=await api('/api/credentials',{...fields,revision:state.config.revision});form.reset();toast('账号配置已保存。');await load();}
+    }else if(form.id==='edition-form'){await api('/api/edition',{signature:fields.signature.trim()});$('#modal').close();await load();}
+    else if(form.id==='credentials-form'){fields.page_vision=form.elements.page_vision.checked;state.config=await api('/api/credentials',{...fields,revision:state.config.revision});form.reset();toast('已保存，请在总览检查连接状态。');updateStatus(await api('/api/status'));await load();}
     else if(form.id==='dialog-form'){
       const action=form.dataset.action,id=Number(form.dataset.id);
       if(action==='password'){if(fields.password!==fields.confirm)throw new Error('两次输入的新密码不一致。');const session=await api('/api/auth/password',fields);state.csrf=session.csrf;}
@@ -124,7 +207,7 @@ document.addEventListener('submit',async e=>{
 });
 $('#login-form').addEventListener('submit',async e=>{
   e.preventDefault();const form=e.target;const fields=Object.fromEntries(new FormData(form));const button=$('#login-submit');button.disabled=true;$('#auth-error').textContent='';
-  try{if(activation&&fields.password!==fields.confirm)throw new Error('两次输入的密码不一致。');const session=await api(activation?'/api/auth/activate':'/api/auth/login',{password:fields.password,token:activation});activation=null;form.reset();await enter(session);}catch(error){$('#auth-error').textContent=error.message;}finally{button.disabled=false;}
+  try{if(activation&&fields.password!==fields.confirm)throw new Error('两次输入的密码不一致。');const session=await api(activation?'/api/auth/activate':'/api/auth/login',{password:fields.password,token:activation});activation=null;form.reset();await enter(session);}catch(error){if(activation&&error.status===401){activation=null;form.reset();showAuth();}$('#auth-error').textContent=error.message;}finally{button.disabled=false;}
 });
 $('#modal-close').onclick=()=>$('#modal').close();
 $('#refresh').onclick=()=>load();

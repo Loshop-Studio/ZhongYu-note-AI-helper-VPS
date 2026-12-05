@@ -81,7 +81,10 @@ class Base(unittest.TestCase):
         self.data = Path(self.temp.name)
         self.store = Store(self.data / "worker.sqlite3")
         self.addCleanup(lambda: self.store.close())
-        self.config = dict(DEFAULTS, ignore_existing_on_first_run=False)
+        license_patch = patch("vps.edition.developer", return_value=True)
+        license_patch.start()
+        self.addCleanup(license_patch.stop)
+        self.config = dict(DEFAULTS, daily_use_limit=6, ignore_existing_on_first_run=False)
         atomic_json(self.data / "ai_config.json", self.config)
         atomic_json(self.data / "zy_credentials.json", {
             "userName": "offline-test", "password": "not-a-real-password", "apiBase": "https://notes.example.invalid"})
@@ -425,7 +428,7 @@ class ConfigurationTests(Base):
             {"ossImageUrl": "https://images.invalid/first.jpg", "pageIndex": 0},
             {"ossImageUrl": "file:///etc/passwd.png"},
         ]
-        self.assertEqual(channel.images("n1", 3), ["https://images.invalid/first.jpg", "https://images.invalid/second.png"])
+        self.assertEqual(channel.images("n1", 3), ["https://images.invalid/screenshot.png", "https://images.invalid/second.png"])
 
 
 class TabletWriteTests(unittest.TestCase):

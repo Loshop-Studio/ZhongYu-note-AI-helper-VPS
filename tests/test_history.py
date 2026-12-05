@@ -228,6 +228,7 @@ class MigrationTests(unittest.TestCase):
                 db.execute('CREATE TABLE history(id INTEGER PRIMARY KEY,day TEXT,question TEXT,answer TEXT)')
                 db.executemany('INSERT INTO history VALUES (?,?,?,?)', [
                     (1, '2026-11-14', '旧问题甲', '旧回答甲'), (2, '2026-11-15', '旧问题乙', '旧回答乙')])
+            db.close()
             for _ in range(2):
                 store = Store(path)
                 try:
@@ -241,6 +242,7 @@ class MigrationTests(unittest.TestCase):
             with sqlite3.connect(Path(directory) / 'backups/pre-history-v2.sqlite3') as backup:
                 self.assertEqual(backup.execute('SELECT count(*) FROM history').fetchone()[0], 2)
                 self.assertIsNone(backup.execute("SELECT name FROM sqlite_master WHERE name='exchanges'").fetchone())
+            backup.close()
 
 
 if __name__ == '__main__':
