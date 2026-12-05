@@ -76,6 +76,17 @@ class Features(unittest.TestCase):
         self.assertTrue(any(k=="png" for p in pages for row in p for k,v in row["runs"]))
         self.assertTrue(all(sum(row["height"] for row in p)<=H for p in pages))
 
+    def test_remote_images_identify_the_client(self):
+        import io
+        raw=io.BytesIO()
+        Image.new('RGB',(32,24)).save(raw,'PNG')
+        with patch('socket.gethostbyname',return_value='1.1.1.1'), patch('http.client.HTTPSConnection') as cls:
+            conn=cls.return_value
+            conn.getresponse.return_value.status=200
+            conn.getresponse.return_value.read.return_value=raw.getvalue()
+            self.assertEqual(fetch('https://upload.wikimedia.org/x.png',['upload.wikimedia.org']).size,(32,24))
+            self.assertIn('ZhongYuNoteAI/',conn.request.call_args.kwargs['headers']['User-Agent'])
+
     def test_image_host_and_private_ip_rejected(self):
         for url in ("http://example.org/img","https://127.0.0.1/img","https://other.org/img"):
             with self.assertRaises(ValueError):

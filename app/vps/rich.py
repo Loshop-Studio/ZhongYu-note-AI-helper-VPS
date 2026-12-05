@@ -29,7 +29,8 @@ def fetch(url, hosts, size=(W, 880)):
     # Keep hostname verification and pin the checked IP. Never follow redirects.
     conn._create_connection = lambda *args: socket.create_connection((ip, 443), 6)
     try:
-        conn.request("GET", (p.path or "/") + ("?" + p.query if p.query else ""))
+        conn.request("GET", (p.path or "/") + ("?" + p.query if p.query else ""),
+                     headers={"User-Agent":"ZhongYuNoteAI/2.3 (https://github.com/nickfox395/ZhongYu-note-AI-helper-VPS)"})
         resp = conn.getresponse()
         if resp.status != 200:
             raise ValueError()
