@@ -14,6 +14,9 @@ def main():
     data = Path(os.environ.get("ZY_DATA_DIR") or Path.home() / ".zhongyu-ai")
     os.environ["ZY_DATA_DIR"] = str(data)
     if "--check" in sys.argv:
+        from Crypto.Signature import eddsa
+        from vps.edition import PUBLIC
+        eddsa.import_public_key(bytes.fromhex(PUBLIC))
         from vps.rich import formula
         formula(r"\frac{n_{\text{水}}}{n_{\text{空}}}", True)
         return ai_worker.main(["--check"])

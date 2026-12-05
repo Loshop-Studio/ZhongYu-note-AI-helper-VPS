@@ -76,6 +76,12 @@ class Features(unittest.TestCase):
         self.assertTrue(any(k=="png" for p in pages for row in p for k,v in row["runs"]))
         self.assertTrue(all(sum(row["height"] for row in p)<=H for p in pages))
 
+    def test_emphasis_before_chinese_and_line_end_punctuation(self):
+        renderer=Renderer(DEFAULTS)
+        rows=[row for page in renderer.paginate("**易错点：**两条线\n"+"字"*40+"。") for row in page]
+        self.assertIn(["accent","易错点："],rows[0]["runs"])
+        self.assertNotEqual(rows[-1]["runs"],[["normal","。"]])
+
     def test_remote_images_identify_the_client(self):
         import io
         raw=io.BytesIO()

@@ -16,6 +16,8 @@
 
 ### Windows 64 位
 
+**v2.3.1 及更早的 Windows 版本请手动安装 v2.3.2 或更新版本。** 旧包缺少授权和升级需要的验签模块。安装到原位置即可保留设置和数据。
+
 从 [个人仓库 Releases](https://github.com/nickfox395/ZhongYu-note-AI-helper-VPS/releases/latest) 或 [Loshop Studio Releases](https://github.com/Loshop-Studio/ZhongYu-note-AI-helper-VPS/releases/latest) 下载 `ZhongYuAI-Setup-x64.exe`。运行安装程序，可勾选登录后自动启动。首次启动会打开管理台激活页。也可解压便携包，运行 `ZhongYuAI.exe`。
 
 - 无需 Docker 或 Python。保持电脑通电、联网，登录 Windows 后将程序窗口最小化。关闭窗口、注销、关机或强制休眠会停止服务。

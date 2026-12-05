@@ -133,7 +133,17 @@ def layout(renderer, source):
                 continue
             size = renderer.char_width(ch)
             if width + size > W-6:
-                flush()
+                # Carry the preceding character so closing punctuation does not
+                # end up on a line (or a new page) by itself.
+                if ch in "，。？！：；、”’）】》" and row and row[-1][0] != "png":
+                    previous, chunk = row.pop()
+                    if chunk[:-1]:
+                        row.append([previous,chunk[:-1]])
+                    flush()
+                    row.append([previous,chunk[-1]])
+                    width = renderer.char_width(chunk[-1])
+                else:
+                    flush()
             if row and row[-1][0] == style:
                 row[-1][1] += ch
             else:
@@ -213,7 +223,13 @@ def layout(renderer, source):
                 else:
                     for part in re.split("(\ue000[0-9]+\ue001)", t.content):
                         if part not in formulas:
-                            words(part, "accent" if heading or emphasis else "code" if t.type == "code_inline" else "normal")
+                            style = "accent" if heading or emphasis else "code" if t.type == "code_inline" else "normal"
+                            # CommonMark may leave **提示：**中文 as literal text.
+                            if t.type=="text" and "**" in part:
+                                for i,piece in enumerate(re.split(r"\*\*([^*\n]+[：，。！？])\*\*",part)):
+                                    words(piece,"accent" if i%2 else style)
+                            else:
+                                words(part,style)
                             continue
                         expr, display = formulas[part]
                         if display:

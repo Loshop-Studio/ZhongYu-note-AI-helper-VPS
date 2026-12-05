@@ -2,7 +2,7 @@ param([string]$Python = 'python')
 $ErrorActionPreference = 'Stop'
 Push-Location (Split-Path $PSScriptRoot)
 try {
-    & $Python -m PyInstaller --noconfirm --onedir --name ZhongYuAI --distpath artifacts --workpath artifacts/build --specpath . --paths app --collect-data ziamath --collect-data latex2mathml --collect-data tzdata --exclude-module matplotlib --exclude-module numpy --add-data 'app/admin_static;admin_static' --add-data 'ZhongYuToolBox_Rev/public/example;ZhongYuToolBox_Rev/public/example' app/windows_ai.py
+    & $Python -m PyInstaller --noconfirm --onedir --name ZhongYuAI --distpath artifacts --workpath artifacts/build --specpath . --paths app --hidden-import Crypto.PublicKey._edwards --collect-data ziamath --collect-data latex2mathml --collect-data tzdata --exclude-module matplotlib --exclude-module numpy --add-data 'app/admin_static;admin_static' --add-data 'ZhongYuToolBox_Rev/public/example;ZhongYuToolBox_Rev/public/example' app/windows_ai.py
     if ($LASTEXITCODE) { throw 'Build failed' }
     Copy-Item deploy/autostart.ps1 artifacts/ZhongYuAI/
     & .\artifacts\ZhongYuAI\ZhongYuAI.exe --check
