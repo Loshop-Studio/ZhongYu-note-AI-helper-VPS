@@ -107,7 +107,7 @@ class Archives:
         if away and not state["message"]:
             try:phase=json.loads(journal.read_text("utf8"))["phase"]
             except (OSError,ValueError,KeyError):phase=""
-            message="备份已完成，助手母目录已移除，可以一键跑回。" if phase=="away" else "有一份待原位恢复的备份，请核对后使用一键跑回。"
+            message="云端索引已移除，备份可用于原位恢复。平板本地副本需在设备上核对。" if phase=="away" else "有一份待原位恢复的备份，请核对后使用一键跑回。"
             state=dict(busy=False,message=message)
         return dict(state,away=away,files=[p.name for p in sorted(self.root.glob("notebooks-*.zip"),key=lambda f:f.stat().st_mtime,reverse=True)])
 
@@ -151,7 +151,7 @@ class Archives:
                 def change_folder():
                     try:
                         work(next(iter(users.values())),mode,self.root,self.report)
-                        message="已完成。"+("原助手母目录已删除，备份包可下载，本地会话已保留。" if mode=="depart" else "已按原名和原位置恢复，请在平板同步。")
+                        message="已完成。"+("云端索引已移除，备份包和本地会话已保留。平板上已下载的目录和笔记仍可能存在。" if mode=="depart" else "已按原名和原位置恢复，请在平板同步。")
                     except Exception as exc:
                         message="操作中断。"+str(exc)
                     self.state=dict(busy=False,message=message)
