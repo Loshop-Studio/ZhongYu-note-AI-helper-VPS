@@ -32,10 +32,10 @@ def save_sessions(store,stage):
     for i in range(0,len(numbers),1000):save(numbers[i:i+1000])
 
 
-def run_account(mode,stage):
+def run_account(mode,stage,report=None):
     if mode in ("depart","return"):
         from .folder_lifecycle import transition
-        return transition(Path(os.environ["ZY_DATA_DIR"]),mode)
+        return transition(Path(os.environ["ZY_DATA_DIR"]),mode,report)
     from vps.channel import Channel
     from vps.state import Store
     data=Path(os.environ["ZY_DATA_DIR"])
@@ -68,12 +68,19 @@ def accounts(hub):
     return matched
 
 
-def work(data,mode,stage):
+def work(data,mode,stage,report=None):
     cmd=[sys.executable]+([] if getattr(sys,"frozen",False) else [str(Path(__file__).resolve().parents[1]/"ai_worker.py")])
-    child=subprocess.run(cmd+["--cloud-archive",mode,str(stage)],env=dict(os.environ,ZY_DATA_DIR=str(data)),
-                         creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0),capture_output=True)
-    if child.returncode:
-        raise ValueError("账号任务失败，请检查云连接、磁盘空间及助手目录。"+child.stdout.decode("utf8","ignore")[-220:])
+    error=""
+    with subprocess.Popen(cmd+["--cloud-archive",mode,str(stage)],env=dict(os.environ,ZY_DATA_DIR=str(data)),
+                          creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0),stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL,encoding="utf8",errors="replace") as child:
+        for line in child.stdout:
+            if line.startswith("progress "):
+                if report:report(json.loads(line[9:]))
+            elif line.startswith("error "):
+                error=json.loads(line[6:])
+        if child.wait():
+            raise ValueError(error or "账号任务未完成，请检查云连接及备份空间。")
 
 
 class Archives:
@@ -85,13 +92,24 @@ class Archives:
         self.task=None
         self.state={"busy":False,"message":""}
 
+    def report(self,message):
+        self.state=dict(busy=True,message=message)
+
     @staticmethod
     def valid(name):
         if not re.fullmatch(r"notebooks-[0-9a-f]{24}\.zip",str(name)):raise ValueError("备份名称无效")
         return name
 
     def list(self):
-        return dict(self.state,away=(self.root.parent/"folder-away.json").exists(),files=[p.name for p in sorted(self.root.glob("notebooks-*.zip"),key=lambda f:f.stat().st_mtime,reverse=True)])
+        state=self.state
+        journal=self.root.parent/"folder-away.json"
+        away=journal.exists()
+        if away and not state["message"]:
+            try:phase=json.loads(journal.read_text("utf8"))["phase"]
+            except (OSError,ValueError,KeyError):phase=""
+            message="备份已完成，助手母目录已移除，可以一键跑回。" if phase=="away" else "有一份待原位恢复的备份，请核对后使用一键跑回。"
+            state=dict(busy=False,message=message)
+        return dict(state,away=away,files=[p.name for p in sorted(self.root.glob("notebooks-*.zip"),key=lambda f:f.stat().st_mtime,reverse=True)])
 
     def upload(self,b,session):
         owner=hashlib.sha256(session["token"].encode()).hexdigest()[:20]
@@ -132,7 +150,7 @@ class Archives:
                 if not getattr(self,"single",False):raise ValueError("请进入具体账号操作")
                 def change_folder():
                     try:
-                        work(next(iter(users.values())),mode,self.root)
+                        work(next(iter(users.values())),mode,self.root,self.report)
                         message="已完成。"+("原助手母目录已删除，备份包可下载，本地会话已保留。" if mode=="depart" else "已按原名和原位置恢复，请在平板同步。")
                     except Exception as exc:
                         message="操作中断。"+str(exc)
@@ -212,9 +230,10 @@ def dispatch(argv):
         with (data/"cloud-archive.lock").open("a+b") as handle:
             try:locks.flock(handle,locks.LOCK_EX|locks.LOCK_NB)
             except BlockingIOError:raise ValueError("此账号正在备份或恢复，请稍后再试")
-            try:run_account(mode,Path(folder))
+            try:run_account(mode,Path(folder),lambda message:print("progress "+json.dumps(message),flush=True))
             finally:locks.flock(handle,locks.LOCK_UN)
     except Exception as exc:
-        print(str(exc)[:180] if isinstance(exc,ValueError) else type(exc).__name__)
+        error=str(exc)[:180] if isinstance(exc,ValueError) else type(exc).__name__
+        print("error "+json.dumps(error),flush=True)
         return 1
     return 0

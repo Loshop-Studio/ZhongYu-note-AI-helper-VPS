@@ -58,7 +58,10 @@ class LifecycleTests(unittest.TestCase):
             clean(handler.stop)
 
     def test_roundtrip_rebinds_session_without_touching_same_named_sibling(self):
-        lifecycle.transition(self.data,"depart")
+        messages=[]
+        lifecycle.transition(self.data,"depart",messages.append)
+        self.assertTrue(any("回读校验" in m for m in messages))
+        self.assertTrue(any("第 2/2 项" in m for m in messages))
         self.assertEqual(self.cloud.deleted,["conversation","mother"])
         self.assertEqual(set(self.cloud.rows),{"outside"})
         self.assertTrue((self.data/"folder-away.json").exists())

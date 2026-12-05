@@ -62,16 +62,18 @@ def relative(value):
     return value
 
 
-def capture(channel,root,owner,target):
+def capture(channel,root,owner,target,report=None):
     nodes=tree(channel,root)
     stored=set()
     with zipfile.ZipFile(target,"w",zipfile.ZIP_DEFLATED,allowZip64=True) as z:
-        for n in nodes:
-            if str(n["type"])=="0":continue
+        notes=[n for n in nodes if str(n["type"])!="0"]
+        for number,n in enumerate(notes,1):
+            if report:report(f"读取第 {number}/{len(notes)} 篇笔记的资源清单…")
             fid=n["fileId"]
             rows=index(channel.cli.get_resources(fid))
             n["resources"]=[]
-            for local,(md5,page,num,typ,url) in sorted(rows.items()):
+            for i,(local,(md5,page,num,typ,url)) in enumerate(sorted(rows.items()),1):
+                if report:report(f"正在备份第 {number}/{len(notes)} 篇笔记，读取资源 {i}/{len(rows)}。")
                 marker="/note/"+fid+"/"
                 if marker not in page or not local.startswith(page+"/"):raise ValueError("笔记资源清单不完整")
                 pagekey=relative(page.split(marker,1)[1])
@@ -129,7 +131,7 @@ def validate(z,owner):
     return m
 
 
-def restore(channel,source,owner,parent="0",original_ids=None):
+def restore(channel,source,owner,parent="0",original_ids=None,report=None):
     cli=channel.cli
     user=zy_upload.get_user_id(cli)
     if not user:raise ValueError("无法确认当前登录账号")
@@ -168,6 +170,7 @@ def restore(channel,source,owner,parent="0",original_ids=None):
         date=datetime.datetime.fromisoformat(m["created"]).strftime("%Y%m%d")
         restored=0
         for pos,n in enumerate(m["nodes"]):
+            if report:report(f"正在恢复目录和笔记，第 {pos+1}/{len(m['nodes'])} 项。")
             fid=n["fileId"] if original else make_id("note:"+n["fileId"])
             pid=n["parentId"] if original else (dest if not pos else make_id("note:"+n["parentId"]))
             if str(n["type"])=="0":
@@ -184,7 +187,8 @@ def restore(channel,source,owner,parent="0",original_ids=None):
                 endpoint=sts.get("endpoint") or "https://%s.%s.aliyuncs.com"%(sts["bucket"],sts.get("region") or "oss-cn-hangzhou")
                 base=endpoint.replace("https://","http://",1).rstrip("/")+"/"+prefix
                 listing=[]
-                for r in rows:
+                for i,r in enumerate(rows,1):
+                    if report:report(f"正在恢复第 {pos+1}/{len(m['nodes'])} 项，上传资源 {i}/{len(rows)}。")
                     remote=quote(r["remote"],safe="/-._~")
                     zy_upload.oss_put(sts,prefix+remote,z.read("blobs/"+r["sha"]),content_type=mimetypes.guess_type(remote)[0] or "application/octet-stream")
                     page="/storage/emulated/0/Android/data/com.friday.cloudsnote/userNote/%s/note/%s/%s"%(user,fid,r["page"])
@@ -203,6 +207,8 @@ def restore(channel,source,owner,parent="0",original_ids=None):
             got={key(local,md5,page,num,typ) for local,(md5,page,num,typ,url) in actual.items()}
             want={(r["page"],r["local"],r["index"],r["type"],r["md5"]) for r in rows}
             if got!=want:raise ValueError("恢复副本的资源清单不同，请核查；原件保留")
-            for md5,page,num,typ,url in actual.values():read_blob(url,md5)
+            for i,(md5,page,num,typ,url) in enumerate(actual.values(),1):
+                if report:report(f"正在校验第 {pos+1}/{len(m['nodes'])} 项，回读资源 {i}/{len(actual)}。")
+                read_blob(url,md5)
             restored+=1
         return dict(folder=title,folders=len(m["nodes"])-restored+int(not original),notes=restored)

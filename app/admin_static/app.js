@@ -164,11 +164,27 @@ function navigation(s){
   }
 }
 const versionName=dev=>dev?"开发版":"分发版";
-function archivePanel(archives,multi){return `<section class="card settings-section"><h2>${multi?"所有账号":"当前账号"}的笔记备份与恢复</h2>
+let pollingArchive=false;
+async function refreshArchiveProgress(){
+  const panel=document.querySelector('[data-archive-busy="yes"]');
+  if(!panel||pollingArchive||document.hidden||!state.csrf)return;
+  pollingArchive=true;
+  try{
+    const status=await api('/api/archives',{});
+    if(!panel.isConnected)return;
+    if(status.busy)panel.querySelector('[data-progress]').textContent=status.message;
+    else panel.outerHTML=archivePanel(status,panel.dataset.multi==='yes');
+  }catch{
+    if(panel.isConnected)panel.querySelector('[data-progress]').textContent='暂时无法获取进度，正在重新连接…';
+  }finally{pollingArchive=false;}
+}
+setInterval(refreshArchiveProgress,3000);
+document.addEventListener('visibilitychange',refreshArchiveProgress);
+function archivePanel(archives,multi){return `<section class="card settings-section" data-archive-busy="${archives.busy?'yes':'no'}" data-multi="${multi?'yes':'no'}"><h2>${multi?"所有账号":"当前账号"}的笔记备份与恢复</h2>
   <p>包含${multi?"各账号":"本账号"}的助手会话、云端文件夹、手写与附件原件。恢复到平板根目录中的独立文件夹。</p>
   ${multi?"":`<div class="actions"><button data-action="depart" ${archives.busy||archives.away?'disabled':''}>一键跑路</button><button data-action="return" ${archives.busy||!archives.away?'disabled':''}>一键跑回</button></div><p>${archives.away?'已有待原位恢复的备份，助手暂停读取平板。':'一键跑路先备份，再将当前账号的助手母目录改名为“新建文件夹”并删除。'} 一键跑回按原名、原位置还原母目录和笔记。</p>`}
   <button data-action="capture-all" ${archives.busy?'disabled':''}>一键备份${multi?"所有账号":"当前账号"}</button> <button data-action="refresh-users">刷新进度</button>
-  <p>${esc(archives.message)}</p>
+  <p data-progress role="status">${esc(archives.message)}</p>
   ${archives.files.map(name=>`<p class="actions"><a download href="${prefix}/api/files/archives/${encodeURIComponent(name)}">${esc(name)}</a><button data-action="restore-all" data-title="${esc(name)}" ${archives.busy?'disabled':''}>一键恢复此包</button></p>`).join('')}
   <form id="restore-hub" class="actions"><label>从文件恢复<input type="file" name="file" required accept=".zip"></label><button ${archives.busy?'disabled':''}>导入并恢复</button></form></section>`;}
 async function accounts(){

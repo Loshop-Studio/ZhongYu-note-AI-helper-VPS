@@ -27,9 +27,10 @@ def digest(path):
     return h.hexdigest()
 
 
-def write_backup(data, stage, channel, root, owner):
+def write_backup(data, stage, channel, root, owner, report):
     cloud = stage / "cloud.zip"
-    native.capture(channel, root, owner, cloud)
+    native.capture(channel, root, owner, cloud, report)
+    report("正在打包用户端会话和云笔记原件。")
     with contextlib.closing(Store(data / "worker.sqlite3")) as store:
         save_sessions(store, stage)
     pack = stage / "complete.tmp"
@@ -40,6 +41,7 @@ def write_backup(data, stage, channel, root, owner):
             inventory[member] = source.stat().st_size
             archive.write(source, member)
         archive.writestr("accounts.json", json.dumps(dict(format="zhongyu-hub-v1", accounts=[owner], files=inventory)))
+    report("正在回读校验完整备份包。")
     with zipfile.ZipFile(pack) as archive:
         if archive.testzip() is not None:
             raise ValueError("备份包回读校验失败")
@@ -68,13 +70,14 @@ def check_resources(channel, node):
         raise ValueError("笔记编辑内容已变化，请先恢复并重新备份")
 
 
-def remove(channel, manifest):
+def remove(channel, manifest, report):
     nodes = manifest["nodes"]
     root = nodes[0]
     # Recheck the captured tree and resources before making the first change.
     if native.tree(channel, root) != [{k:v for k,v in n.items() if k!="resources"} for n in nodes]:
         raise ValueError("备份后云目录已变化")
-    for node in nodes:
+    for i,node in enumerate(nodes,1):
+        report(f"备份包已保存，正在复核第 {i}/{len(nodes)} 项。")
         if str(node["type"])!="0":
             check_resources(channel, node)
     parent = root["parentId"]
@@ -82,7 +85,8 @@ def remove(channel, manifest):
     zy_upload._check_index(channel.children(parent), root_row)
     zy_upload._write_index(channel.cli, dict(root_row,fileName="新建文件夹"))
     zy_upload._check_index(channel.children(parent),dict(root_row,fileName="新建文件夹"))
-    for node in reversed(nodes):
+    for i,node in enumerate(reversed(nodes),1):
+        report(f"正在移除已备份的云端笔记和目录，第 {i}/{len(nodes)} 项。")
         row = expected(node, "新建文件夹" if node is root else node["fileName"])
         current = zy_upload._check_index(channel.children(row["parentId"]), row)
         if row["type"]=="0":
@@ -103,11 +107,13 @@ def remove(channel, manifest):
         raise ValueError("云端仍有未移除的备份条目")
 
 
-def transition(data, mode):
+def transition(data, mode, report=None):
+    report=report or (lambda message:None)
     from .account_archive import Archives
     journal = data / "folder-away.json"
     archives = data / "archives"
     archives.mkdir(exist_ok=True)
+    report("正在等候账号当前的同步任务结束。")
     with credentials_lock(data,exclusive=True), tempfile.TemporaryDirectory(dir=archives) as tmp:
         stage = Path(tmp)
         cfg = load_config(data)
@@ -116,6 +122,7 @@ def transition(data, mode):
         folder = cfg["control_dir"]
         if not folder or str(folder)=="0" or folder==cfg["work_dir"]:
             raise ValueError("请先绑定一个有效的助手母目录")
+        report("正在连接中育，核对绑定的助手目录。")
         channel = Channel(creds)
         if mode=="depart":
             if journal.exists():
@@ -125,13 +132,14 @@ def transition(data, mode):
                 raise ValueError("无法唯一确认已绑定的自有助手母目录")
             if (data/"folder-name.json").exists():
                 raise ValueError("助手目录正在改名，请在改名完成后再试")
-            record, manifest = write_backup(data,stage,channel,roots[0],owner)
+            report("正在读取助手目录和子目录清单。")
+            record, manifest = write_backup(data,stage,channel,roots[0],owner,report)
             with configuration_lock(data):
                 latest=load_config(data)
                 if any(latest[k]!=cfg[k] for k in ("control_dir","work_dir","control_subdir")) or (data/"folder-name.json").exists():
                     raise ValueError("备份时目录设置发生变化，已停止")
                 atomic_json(journal,record)
-            remove(channel,manifest)
+            remove(channel,manifest,report)
             record["phase"]="away"
             atomic_json(journal,record)
         elif mode=="return":
@@ -142,6 +150,7 @@ def transition(data, mode):
             if record["owner"]!=owner or folder not in bound or record["parent"]!=cfg["work_dir"]:
                 raise ValueError("绑定账号或原目录已改变")
             source = archives / Archives.valid(record["name"])
+            report("正在校验原位恢复备份包。")
             if digest(source)!=record["sha256"]:
                 raise ValueError("备份包完整性校验失败")
             cloud = stage/"cloud.zip"
@@ -158,7 +167,7 @@ def transition(data, mode):
                     uuid.uuid5(namespace,"original-location:"+n["fileId"]).hex) for n in manifest["nodes"]}
                 atomic_json(journal,record)
             ids=record["ids"]
-            native.restore(channel,cloud,owner,original_ids=ids)
+            native.restore(channel,cloud,owner,original_ids=ids,report=report)
             # Recreated indexes can have new timestamps. Keep old questions from
             # being charged again; existing pending jobs retain their own status.
             rows={n["fileId"]:n for n in channel.cli.get_all_notes() if native.live(n)}
