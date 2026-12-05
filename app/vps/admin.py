@@ -504,9 +504,13 @@ class AdminApp:
                 elif re.fullmatch('/api/preview/[0-9]+', path):
                     from .render import Renderer
                     with self.store() as store:
-                        answer = store.get_exchange(self.integer(path.split('/')[-1]))['answer'] or ''
+                        exchange = store.get_exchange(self.integer(path.split('/')[-1]))
+                        answer = exchange['answer'] or ''
+                        cached = store.db.execute('SELECT url,png FROM illustrations WHERE job_id=?',
+                                                  (exchange['job_id'],)).fetchone()
                     renderer = Renderer(load_config(self.data_dir))
                     renderer.hosts = []  # History never contacts third-party image servers.
+                    renderer.cached_image = cached
                     result = renderer.paginate(answer)
                 elif path == '/api/files':
                     result = self.files()

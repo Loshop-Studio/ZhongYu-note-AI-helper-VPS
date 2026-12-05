@@ -212,8 +212,15 @@ def layout(renderer, source):
                     try:
                         if pictures > 3:
                             raise ValueError()
-                        picture(fetch(t.attrGet("src"), hosts))
+                        src = t.attrGet("src")
+                        cached = getattr(renderer, "cached_image", None)
+                        if cached and cached[0] == src:
+                            with Image.open(io.BytesIO(cached[1])) as img:
+                                picture(img.convert("RGBA"))
+                        else:
+                            picture(fetch(src, hosts))
                         flush()
+                        pages[-1][-1]["photo"] = True
                         words(t.content, "accent")
                     except Exception:
                         words("〔配图未加载〕" + t.content)

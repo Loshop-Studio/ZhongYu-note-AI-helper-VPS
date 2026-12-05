@@ -16,6 +16,7 @@ DEFAULTS = {
     "provider": "deepseek",
     "page_vision": True,
     "reply_images": False,
+    "auto_images": False,
     "image_hosts": "upload.wikimedia.org",
     "worker_enabled": True,
     "timezone": "Asia/Shanghai",
@@ -122,7 +123,7 @@ def validate_url(value, field):
 def validate(config):
     if not isinstance(config["provider"], str) or config["provider"] not in PROVIDERS:
         raise ConfigError("未知模型厂商")
-    if type(config["page_vision"]) is not bool or type(config["reply_images"]) is not bool:
+    if any(type(config[k]) is not bool for k in ("page_vision","reply_images","auto_images")):
         raise ConfigError("图片选项无效")
     limits = {
         "poll_interval_seconds": (15, 3600), "max_jobs_per_poll": (1, 20),

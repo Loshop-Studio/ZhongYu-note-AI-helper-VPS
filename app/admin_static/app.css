@@ -14,7 +14,7 @@ dialog{background:var(--white)}
 .actions{align-items:center;flex-wrap:wrap}
 #accent{padding:2px;width:65px}
 input:disabled,textarea:disabled{opacity:1;background:var(--paper);color:var(--muted)}
-.formula{vertical-align:middle;max-width:100%}
+.reply-photo,.formula{vertical-align:middle;max-width:100%}
 .answer b{color:var(--green)}
 @media(prefers-color-scheme:dark){
  :root{--paper:#16141d;--white:#211e2b;--ink:#f6f4fb;--line:#403c4d;--muted:#b6b2c5;

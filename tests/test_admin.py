@@ -75,6 +75,28 @@ class AdminTests(Base):
             with self.store.db:
                 self.store.db.execute("INSERT INTO exchange_fts(exchange_fts,rank) VALUES ('integrity-check',1)")
 
+    def test_auto_image_saved_previewed_and_deleted(self):
+        from PIL import Image
+        self.login()
+        rev=self.call('/api/config')['data']['revision']
+        self.assertEqual(self.call('/api/config',dict(revision=rev,changes={'auto_images':True}))['status'],200)
+        self.channel.notes=[note(1,'地球的颜色')]
+        self.provider.answer.return_value="海水吸收红光。\n\n[[配图:Earth]]"
+        row=dict(title="File:Earth.jpg",pageid=42,imageinfo=[dict(mime="image/jpeg",
+            thumburl="https://thumb.wikimedia.org/wikipedia/commons/earth.jpg",
+            extmetadata=dict(Artist=dict(value="NASA"),LicenseShortName=dict(value="Public domain")))])
+        with patch('vps.illustration.search',return_value=[row]) as search, patch(
+                'vps.rich.fetch',return_value=Image.new("RGBA",(40,30))) as fetch:
+            self.worker().cycle()
+            search.assert_called_once_with("Earth")
+            entry=self.store.db.execute("SELECT * FROM exchanges").fetchone()
+            self.assertIn("curid=42",entry["answer"])
+            preview=self.call("/api/preview/"+str(entry["id"]))["data"]
+            self.assertTrue(any(r.get("photo") for p in preview for r in p))
+            fetch.assert_called_once()
+        self.assertEqual(self.call("/api/sessions",dict(action="delete",id=entry["session_id"],confirm=True))["status"],200)
+        self.assertEqual(self.store.db.execute("SELECT count(*) FROM illustrations").fetchone()[0],0)
+
     def test_delete_last_session_then_start_new_folder(self):
         self.login()
         self.assertEqual(self.call('/api/sessions',dict(action="delete",id=1,confirm=True))["status"],200)

@@ -85,7 +85,12 @@ class DeepSeek:
                        "结合资料回答并标注来源编号；资料不足就说明。\n" + json.dumps(excerpts, ensure_ascii=False))
         if urls:
             prompt += "\n请结合页面上的手写、键入文字和图像理解提问，空白页以标题为准。看不清请说明。"
+        if self.config.get("auto_images"):
+            from .illustration import GUIDE as IMAGE_GUIDE
+            prompt += IMAGE_GUIDE
         if self.config["reply_images"]:
+            if self.config.get("auto_images"):
+                prompt += "\n以下直链规则仅用于用户明确提供图片网址的情况。"
             prompt += "\n需要配图时可用 ![说明](HTTPS图片地址)，不在链接中带入个人信息。仅引用这些域名的已知图片：" + self.config["image_hosts"]
         if urls or any(t in question.lower() for t in ("画","函数","图","曲线","抛物线","plot","graph","y=")):
             from .plot import GUIDE

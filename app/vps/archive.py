@@ -131,7 +131,7 @@ class Archive:
                 db.execute("UPDATE jobs SET session_id=? WHERE folder=? AND session_id IS NULL", (number,folder))
                 for prefix in ("session:","label:","rename:"):
                     db.execute("DELETE FROM meta WHERE key=?", (prefix+folder,))
-            for table in ("note_renames","pages","command_receipts"):
+            for table in ("note_renames","pages","command_receipts","illustrations"):
                 db.execute(f"DELETE FROM {table} WHERE job_id IN (SELECT id FROM jobs WHERE session_id=?)", (number,))
             if self.meta("search_index") == "trigram":
                 db.execute("""INSERT INTO exchange_fts(exchange_fts,rowid,question,answer)

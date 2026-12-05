@@ -229,8 +229,17 @@ class Worker:
                     info = getattr(provider, 'last_metadata', {})
                     metadata = info if isinstance(info, dict) else {}
             # Commit the generated answer before attempting any upload.
-            self.store.ready(job, renderer.paginate(answer), self.day() if remember else None,
-                             answer if remember else None, metadata=metadata)
+            illustration = None
+            if remember:
+                from .illustration import illustrate
+                answer, illustration = illustrate(answer, self.config["auto_images"])
+            renderer.cached_image = illustration
+            try:
+                pages = renderer.paginate(answer)
+            finally:
+                renderer.cached_image = None
+            self.store.ready(job, pages, self.day() if remember else None,
+                             answer if remember else None, metadata=metadata, illustration=illustration)
             LOG.info("answer_ready job=%s", job["id"][:12])
         except DailyLimit:
             self.store.defer_budget(job["id"], self.until_tomorrow())

@@ -56,6 +56,8 @@ class Store(Archive):
             CREATE TABLE IF NOT EXISTS note_renames (
                 job_id TEXT PRIMARY KEY REFERENCES jobs(id), title TEXT NOT NULL,
                 fingerprint TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS illustrations (
+                job_id TEXT PRIMARY KEY REFERENCES jobs(id), url TEXT NOT NULL, png BLOB NOT NULL);
             CREATE TABLE IF NOT EXISTS pages (
                 job_id TEXT NOT NULL REFERENCES jobs(id), number INTEGER NOT NULL,
                 name TEXT NOT NULL, lines TEXT NOT NULL, sent INTEGER NOT NULL DEFAULT 0,
@@ -135,12 +137,14 @@ class Store(Archive):
             self.db.execute("UPDATE jobs SET attempts=max(0,attempts-1),error='daily_limit',next_try=? WHERE id=?",
                             (time.time() + delay, job_id))
 
-    def ready(self, job, pages, day=None, answer=None, success=True, metadata=None):
+    def ready(self, job, pages, day=None, answer=None, success=True, metadata=None, illustration=None):
         with self.db:
             status = self.db.execute('SELECT status FROM jobs WHERE id=?', (job['id'],)).fetchone()
             if status and status[0] in ('ready', 'done'):
                 return
             question = " ".join(job["question"].split()) or "图片提问"
+            if illustration:
+                self.db.execute("INSERT INTO illustrations VALUES (?,?,?)", (job["id"], *illustration))
             self.db.execute("INSERT INTO pages VALUES (?,?,?,?,0)",
                             (job["id"], 1, f"AI回复-{question}",
                              json.dumps({"pages": pages}, ensure_ascii=False)))

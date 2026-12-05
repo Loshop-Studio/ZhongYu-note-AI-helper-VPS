@@ -14,6 +14,18 @@ from vps.settings import DEFAULTS, load_config, update_config, atomic_json, Conf
 
 
 class Features(unittest.TestCase):
+    def test_auto_image_skips_and_failure(self):
+        from vps.illustration import illustrate,search
+        mark="\n[[配图:Earth]]"
+        with patch("vps.illustration.search",side_effect=TimeoutError) as lookup:
+            for text,enabled in (("正文",False),("~~~plot",True),("![图](url)",True)):
+                self.assertEqual(illustrate(text+mark,enabled),(text,None))
+            lookup.assert_not_called()
+            self.assertEqual(illustrate("正文"+mark+mark,True),("正文",None))
+            lookup.assert_called_once_with("Earth")
+        for query in ("a@example.org","password abc","earth 123456","https://example.org"):
+            self.assertEqual(search(query),[])
+
     def test_offline_grant_and_locked_overrides(self):
         key = eddsa.import_private_key(bytes(range(32)))
         with tempfile.TemporaryDirectory() as path, patch.object(
