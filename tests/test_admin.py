@@ -126,9 +126,7 @@ class AdminTests(Base):
         (self.data / 'deepseek_key.txt').unlink()
         with patch("vps.edition.developer", return_value=False):
             view = self.call('/api/config')['data']
-            self.assertEqual(view['config']['daily_use_limit'],10)
-            self.assertNotEqual(self.call('/api/config',dict(revision=view['revision'],
-                                 changes=dict(daily_use_limit=11)))['status'],200)
+            self.assertEqual(view['config']['daily_use_limit'],0)
             result = self.call('/api/credentials', dict(revision=view['revision'],
                 userName="user",apiBase="https://school.invalid",password="dummy",
                 deepseek_key="dummy-key-with-enough-characters",provider="qwen",
@@ -226,9 +224,9 @@ class AdminTests(Base):
             {'role': 'system', 'content': '请逐步讲解，并以“检查完成”结尾。'},
             {'role': 'system', 'content': '只用两句话回答，并以“本轮已应用”结尾。'}])
         status = self.call('/api/status')['data']
-        self.assertEqual((status['daily_uses'], status['daily_use_limit']), (2, 6))
+        self.assertEqual((status['daily_uses'], status['daily_use_limit']), (2, 0))
 
-    def test_custom_daily_limit_updates_worker_and_preserves_usage(self):
+    def test_daily_limit_is_ignored_after_unlimited_release(self):
         self.login()
         worker = self.worker()
         def set_limit(value):
@@ -237,33 +235,31 @@ class AdminTests(Base):
         self.assertEqual(set_limit(2)['status'], 200)
         self.channel.notes = [note(1), note(2), note(3, "/状态")]
         worker.cycle()
-        self.assertEqual(len(self.channel.uploads), 2)
-        self.assertEqual(self.store.counts(), {'done': 2, 'ignored': 1})
-        self.assertEqual(set_limit(4)['status'], 200)
-        self.channel.notes.append(note(4))
-        worker.cycle()
         self.assertEqual(len(self.channel.uploads), 3)
-        self.assertEqual(self.call('/api/status')['data']['daily_use_limit'], 4)
+        self.assertEqual(self.store.counts(), {'done': 3})
         self.assertEqual(set_limit(1)['status'], 200)
-        self.channel.notes.append(note(5, "/余额"))
+        self.channel.notes.append(note(4, "/余额"))
         worker.cycle()
-        self.assertEqual(len(self.channel.uploads), 3)
-        self.assertEqual(self.store.counts(), {'done': 3, 'ignored': 2})
+        self.assertEqual(len(self.channel.uploads), 4)
         status = self.call('/api/status')['data']
-        self.assertEqual((status['daily_uses'], status['daily_use_limit']), (3, 1))
-        self.provider.balance.assert_not_called()
+        self.assertEqual((status['daily_uses'], status['daily_use_limit']), (4, 0))
+        self.provider.balance.assert_called_once()
 
     def test_daily_limit_validation_and_old_config_default(self):
         self.login()
         config = dict(self.config)
         config.pop('daily_use_limit')
         atomic_json(self.data / 'ai_config.json', config)
-        self.assertEqual(self.call('/api/config')['data']['config']['daily_use_limit'], 6)
-        for value in (0, -1, 10001, True, 1.5, '10'):
+        self.assertEqual(self.call('/api/config')['data']['config']['daily_use_limit'], 0)
+        for value in (0, 10):
+            revision = self.call('/api/config')['data']['revision']
+            response = self.call('/api/config', {'revision': revision, 'changes': {'daily_use_limit': value}})
+            self.assertEqual(response['status'], 200, value)
+        for value in (-1, 10001, True, 1.5, '10'):
             revision = self.call('/api/config')['data']['revision']
             response = self.call('/api/config', {'revision': revision, 'changes': {'daily_use_limit': value}})
             self.assertEqual(response['status'], 400, value)
-        self.assertEqual(load_config(self.data)['daily_use_limit'], 6)
+        self.assertEqual(load_config(self.data)['daily_use_limit'], 0)
 
     def test_config_conflict_validation_and_worker_merge(self):
         self.login()

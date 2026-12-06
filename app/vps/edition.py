@@ -13,7 +13,7 @@ PROMPT = (
     "有笔记页面时识别其中的文字和手写问题，看不清请用户补写，不猜测。"
     "用中文分段，可使用 Markdown 和 $...$ 数学公式。需要流程示意图时，用 flow 代码块，2 到 6 行，每行一个节点、最多 28 字。只引用已知来源的图片。"
 )
-FIXED = dict(system_prompt=PROMPT, daily_use_limit=10, timezone="Asia/Shanghai")
+FIXED = dict(system_prompt=PROMPT, daily_use_limit=0, timezone="Asia/Shanghai")
 
 
 def message(code):

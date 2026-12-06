@@ -183,15 +183,17 @@ class Store(Archive):
 
     def reserve_use(self, day, job_id, limit):
         # Commands, answers and retries share a persistent allowance per incoming job.
+        # limit <= 0 means unlimited; uses are still recorded for statistics.
         self.db.execute("BEGIN IMMEDIATE")
         try:
             admitted = self.db.execute(
                 "SELECT 1 FROM daily_uses WHERE day=? AND job_id=?", (day, job_id)).fetchone()
             if not admitted:
-                used = self.db.execute("SELECT count(*) FROM daily_uses WHERE day=?", (day,)).fetchone()[0]
-                if used >= limit:
-                    self.db.commit()
-                    return False
+                if limit > 0:
+                    used = self.db.execute("SELECT count(*) FROM daily_uses WHERE day=?", (day,)).fetchone()[0]
+                    if used >= limit:
+                        self.db.commit()
+                        return False
                 self.db.execute("INSERT INTO daily_uses VALUES (?,?)", (day, job_id))
             self.db.commit()
             return True
@@ -206,6 +208,8 @@ class Store(Archive):
                             (job_id,))
 
     def silence_excess_pending(self, day, folder, limit):
+        if limit <= 0:
+            return
         with self.db:
             self.db.execute("""UPDATE jobs SET status='ignored', question='', error='daily_use_limit'
                 WHERE folder=? AND status='pending'
@@ -216,6 +220,9 @@ class Store(Archive):
     def reserve_request(self, day, limit):
         with self.db:
             self.db.execute("INSERT OR IGNORE INTO budget VALUES (?,0)", (day,))
+            if limit <= 0:
+                self.db.execute("UPDATE budget SET requests=requests+1 WHERE day=?", (day,))
+                return True
             cur = self.db.execute("UPDATE budget SET requests=requests+1 WHERE day=? AND requests<?", (day, limit))
         return cur.rowcount == 1
 

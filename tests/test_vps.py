@@ -127,25 +127,24 @@ class WorkerTests(Base):
         self.assertTrue(self.worker().cycle())
         self.assertEqual([name for name, _ in self.channel.uploads], ["AI回复-二次函数"] * 2)
 
-    def test_six_daily_uses_including_commands_survive_restart(self):
+    def test_unlimited_uses_including_commands_survive_restart(self):
         self.channel.notes = [note(i, "/状态" if i % 2 else "问题" + str(i)) for i in range(1, 12)]
         worker = self.worker()
         for _ in range(4):
             worker.cycle()
-        self.assertEqual(len(self.channel.uploads), 6)
-        self.assertEqual(self.store.counts(), {"done": 6, "ignored": 5})
-        self.assertEqual(self.provider.answer.call_count, 3)
+        self.assertEqual(len(self.channel.uploads), 11)
+        self.assertEqual(self.store.counts(), {"done": 11})
+        self.assertEqual(self.provider.answer.call_count, 5)
         self.restart()
         self.channel.notes.append(note(12, "/新对话 超额"))
         self.worker().cycle()
-        self.assertEqual(len(self.channel.uploads), 6)
-        self.assertEqual(self.store.counts(), {"done": 6, "ignored": 6})
-        # Fresh notes on the next day work. Yesterday's excess never receives a late response.
+        self.assertEqual(len(self.channel.uploads), 12)
+        self.assertEqual(self.store.counts(), {"done": 12})
         worker = self.worker()
         worker.day = lambda: "2099-01-01"
         self.channel.notes.append(note(13))
         worker.cycle()
-        self.assertEqual(len(self.channel.uploads), 7)
+        self.assertEqual(len(self.channel.uploads), 13)
         self.assertEqual(self.store.db.execute(
             "SELECT count(*) FROM daily_uses WHERE day='2099-01-01'").fetchone()[0], 1)
 
@@ -161,7 +160,7 @@ class WorkerTests(Base):
         self.assertEqual(self.store.db.execute("SELECT count(*) FROM daily_uses").fetchone()[0], 1)
         self.assertEqual(len(self.channel.uploads), 1)
 
-    def test_ready_reply_also_respects_daily_limit(self):
+    def test_ready_reply_ignores_old_daily_limit(self):
         self.channel.notes = [note(1)]
         self.channel.fail_upload = True
         worker = self.worker()
@@ -172,8 +171,8 @@ class WorkerTests(Base):
         worker.day = lambda: next_day
         self.channel.fail_upload = False
         worker.cycle()
-        self.assertEqual(self.channel.uploads, [])
-        self.assertEqual(self.store.counts(), {"ignored": 1})
+        self.assertEqual(len(self.channel.uploads), 1)
+        self.assertEqual(self.store.counts(), {"done": 1})
 
     def test_first_run_ignores_existing_then_accepts_new(self):
         atomic_json(self.data / "ai_config.json", dict(self.config, ignore_existing_on_first_run=True))

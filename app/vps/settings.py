@@ -3,6 +3,7 @@ import json
 import os
 import contextlib
 import hashlib
+import re
 import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -28,8 +29,8 @@ DEFAULTS = {
     "poll_interval_seconds": 15,
     "max_jobs_per_poll": 5,
     "max_attempts": 3,
-    "max_ai_requests_per_day": 200,
-    "daily_use_limit": 10,
+    "max_ai_requests_per_day": 0,
+    "daily_use_limit": 0,
     "max_tokens": 4000,
     "thinking": "off",
     "web_search": True,
@@ -42,6 +43,20 @@ DEFAULTS = {
     "font_regular": "",
     "font_bold": "",
     "font_symbols": "",
+    "font_latin": "",
+    "font_cjk": "",
+    "theme_background": "#ffffff",
+    "theme_text": "#262a30",
+    "theme_accent": "#613ba8",
+    "theme_muted": "#78808a",
+    "theme_title_align": "left",
+    "theme_body_align": "left",
+    "theme_title_size": 72,
+    "theme_body_size": 64,
+    "theme_title_bold": True,
+    "theme_show_header": True,
+    "theme_brand_position": "bottom-right",
+    "theme_brand_text": "deepseek",
     "system_prompt": edition.PROMPT,
 
 }
@@ -97,11 +112,11 @@ def update_config(data_dir, changes, revision=None):
             raise ConfigError('包含未知配置字段')
         from .registry import policy
         remote=policy(data_dir)
-        for key,field in (("daily_use_limit","quota"),("system_prompt","prompt")):
+        for key,field in (("system_prompt","prompt"),):
             if remote.get(field) is not None and key in changes and changes[key]!=remote[field]:
                 raise ConfigError("该设置由管理员指定")
         if not edition.developer(data_dir) and any(k in changes and changes[k] != config[k] for k in edition.FIXED):
-            raise ConfigError("分发版固定每日 10 次、北京时间及高中答疑规则")
+            raise ConfigError("分发版固定北京时间及高中答疑规则")
         config.update(changes)
         validate(config)
         save_config(data_dir, config)
@@ -116,7 +131,7 @@ def save_config(data_dir, config):
         stored.update({k: previous[k] for k in edition.FIXED if k in previous})
     from .registry import policy
     remote=policy(data_dir)
-    for key,field in (("system_prompt","prompt"),("daily_use_limit","quota")):
+    for key,field in (("system_prompt","prompt"),):
         if remote.get(field) is not None:
             previous=json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
             stored[key]=previous.get(key,DEFAULTS[key])
@@ -141,8 +156,8 @@ def validate(config):
         raise ConfigError("图片选项无效")
     limits = {
         "poll_interval_seconds": (15, 3600), "max_jobs_per_poll": (1, 20),
-        "max_attempts": (1, 10), "max_ai_requests_per_day": (1, 10000),
-        "daily_use_limit": (1, 10000),
+        "max_attempts": (1, 10), "max_ai_requests_per_day": (0, 10000),
+        "daily_use_limit": (0, 10000),
         "max_tokens": (200, 8192), "request_timeout_seconds": (10, 300),
         "history_turns": (0, 20), "history_chars": (1000, 30000),
         "max_images": (1, 3),
@@ -151,17 +166,34 @@ def validate(config):
         value = config[key]
         if type(value) is not int or not low <= value <= high:
             raise ConfigError(f"{key} 必须为 {low}～{high} 的整数")
-    for key in ("create_folder", "ignore_existing_on_first_run", "web_search", "worker_enabled"):
+    for key in ("create_folder", "ignore_existing_on_first_run", "web_search", "worker_enabled",
+                "theme_title_bold", "theme_show_header"):
         if type(config[key]) is not bool:
             raise ConfigError(key + " 必须为 true 或 false")
     if config["thinking"] not in ("off", "low", "high", "max"):
         raise ConfigError("thinking 必须为 off、low、high 或 max")
     for key in ("control_dir", "work_dir", "control_subdir", "model", "system_prompt",
-                "timezone", "font_regular", "font_bold", "font_symbols", "image_hosts"):
+                "timezone", "font_regular", "font_bold", "font_symbols",
+                "font_latin", "font_cjk", "theme_background", "theme_text",
+                "theme_accent", "theme_muted", "theme_title_align", "theme_body_align",
+                "theme_brand_position", "theme_brand_text", "image_hosts"):
         if not isinstance(config[key], str):
             raise ConfigError(key + " 必须为字符串")
         if len(config[key]) > (12000 if key == 'system_prompt' else 2048):
             raise ConfigError(key + ' 过长')
+    for key in ("theme_background", "theme_text", "theme_accent", "theme_muted"):
+        if not re.fullmatch(r"#[0-9a-fA-F]{6}", config[key]):
+            raise ConfigError(key + " 必须是 #RRGGBB 颜色")
+    for key in ("theme_title_align", "theme_body_align"):
+        if config[key] not in ("left", "center", "right"):
+            raise ConfigError(key + " 必须是 left、center 或 right")
+    if config["theme_brand_position"] not in (
+            "bottom-right", "bottom-left", "top-right", "top-left", "hidden"):
+        raise ConfigError("theme_brand_position 无效")
+    for key, (low, high) in {"theme_title_size": (32, 160),
+                             "theme_body_size": (24, 120)}.items():
+        if type(config[key]) is not int or not low <= config[key] <= high:
+            raise ConfigError(f"{key} 必须为 {low}～{high} 的整数")
     if config["control_dir"].strip() == "0":
         raise ConfigError("control_dir 不能是根目录 0，请使用专用子文件夹")
     if not config["control_subdir"].strip() or not config["model"].strip():
@@ -185,8 +217,6 @@ def load_config(data_dir):
             unknown = set(value) - set(DEFAULTS)
             if unknown:
                 raise ConfigError("未知配置字段：" + ", ".join(sorted(unknown)))
-            if "daily_use_limit" not in value:
-                config["daily_use_limit"] = 6  # Historical pre-limit developer settings
             config.update(value)
         except (json.JSONDecodeError, UnicodeError, ValueError) as exc:
             if isinstance(exc, ConfigError):
@@ -196,9 +226,11 @@ def load_config(data_dir):
         config.update(edition.FIXED)
     from .registry import policy
     remote=policy(data_dir)
-    if remote.get("quota") is not None:config["daily_use_limit"]=remote["quota"]
     if remote.get("prompt") is not None:config["system_prompt"]=remote["prompt"]
     if remote.get("banned"):config["worker_enabled"]=False
+    # Unlimited build: ignore old config, edition and remote quota values.
+    config["daily_use_limit"]=0
+    config["max_ai_requests_per_day"]=0
     return validate(config)
 
 

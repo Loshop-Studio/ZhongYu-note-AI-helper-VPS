@@ -39,9 +39,9 @@ class RegistryTest(unittest.TestCase):
                 self.assertFalse(registry.verified(other,lease))
                 self.assertFalse(registry.verified(client,dict(lease,expires=now+500)))
                 issue(False)
-                self.assertEqual(load_config(client)["daily_use_limit"],10)
+                self.assertEqual(load_config(client)["daily_use_limit"],0)
                 issue(True)
-                self.assertEqual(load_config(client)["daily_use_limit"],25)
+                self.assertEqual(load_config(client)["daily_use_limit"],0)
 
     def test_truncated_math_only(self):
         self.assertEqual(trim_formula(r"公式 $a$ 然后 \[\frac{x}"),"公式 $a$ 然后")
