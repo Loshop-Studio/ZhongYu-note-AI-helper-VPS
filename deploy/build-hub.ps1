@@ -1,5 +1,7 @@
 param([string]$Python='python',[string]$Compiler='iscc.exe',[switch]$Legacy)
 $ErrorActionPreference='Stop'
+# PyInstaller writes progress to stderr; do not treat it as a terminating error on PS 7.
+$PSNativeCommandUseErrorActionPreference=$false
 $target=if($Legacy){'Win7-x86'}else{'x64'}
 $env:PYTHONUTF8='1'
 Push-Location (Split-Path $PSScriptRoot)

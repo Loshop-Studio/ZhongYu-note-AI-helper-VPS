@@ -1,5 +1,7 @@
 param([string]$Python = 'python')
 $ErrorActionPreference = 'Stop'
+# PyInstaller writes progress to stderr; do not treat it as a terminating error on PS 7.
+$PSNativeCommandUseErrorActionPreference = $false
 Push-Location (Split-Path $PSScriptRoot)
 try {
     & $Python -m PyInstaller --noconfirm --onedir --name ZhongYuAI --distpath artifacts --workpath artifacts/build --specpath . --paths app --hidden-import Crypto.PublicKey._edwards --collect-data ziamath --collect-data latex2mathml --collect-data tzdata --exclude-module matplotlib --exclude-module numpy --add-data 'app/admin_static;admin_static' --add-data 'ZhongYuToolBox_Rev/public/example;ZhongYuToolBox_Rev/public/example' app/windows_ai.py
