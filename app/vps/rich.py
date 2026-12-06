@@ -90,6 +90,9 @@ def diagram(renderer, content):
 
 
 def layout(renderer, source):
+    LEFT, TOP, RIGHT, BOTTOM = renderer.left, renderer.top, renderer.right, renderer.bottom
+    LINE_HEIGHT = renderer.line_height
+    W, H = RIGHT - LEFT, BOTTOM - TOP
     head, notice, tail = source.partition("（本次达到输出上限")
     if notice:
         from .provider import trim_formula
@@ -259,9 +262,16 @@ def layout(renderer, source):
 
 
 def paint(renderer, img, draw, lines):
-    y = TOP
+    y = renderer.top
     for row in lines:
-        x = LEFT
+        row_width = 0
+        for kind, value in row["runs"]:
+            if kind == "png":
+                with Image.open(io.BytesIO(base64.b64decode(value))) as block:
+                    row_width += block.width
+            else:
+                row_width += sum(renderer.char_width(ch) for ch in value)
+        x = renderer._x(row_width, renderer.right - renderer.left)
         center = y + row["height"] // 2
         for kind, value in row["runs"]:
             if kind == "png":
@@ -270,8 +280,8 @@ def paint(renderer, img, draw, lines):
                     x += block.width
             else:
                 for ch in value:
+                    color = renderer.accent if kind == "accent" else renderer.text
                     draw.text((x,center), ch, font=renderer.font_for(ch), anchor="lm",
-                              fill={"accent":"#613ba8","code":"#285d78"}.get(kind,"#262a30"),
-                              stroke_width=2 if kind=="accent" else 0)
+                              fill=color, stroke_width=2 if kind=="accent" else 0)
                     x += renderer.char_width(ch)
         y += row["height"]

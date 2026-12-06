@@ -3,6 +3,7 @@ import json
 import os
 import contextlib
 import hashlib
+import re
 import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -42,6 +43,20 @@ DEFAULTS = {
     "font_regular": "",
     "font_bold": "",
     "font_symbols": "",
+    "font_latin": "",
+    "font_cjk": "",
+    "theme_background": "#ffffff",
+    "theme_text": "#262a30",
+    "theme_accent": "#613ba8",
+    "theme_muted": "#78808a",
+    "theme_title_align": "left",
+    "theme_body_align": "left",
+    "theme_title_size": 72,
+    "theme_body_size": 64,
+    "theme_title_bold": True,
+    "theme_show_header": True,
+    "theme_brand_position": "bottom-right",
+    "theme_brand_text": "deepseek",
     "system_prompt": edition.PROMPT,
 
 }
@@ -151,17 +166,34 @@ def validate(config):
         value = config[key]
         if type(value) is not int or not low <= value <= high:
             raise ConfigError(f"{key} 必须为 {low}～{high} 的整数")
-    for key in ("create_folder", "ignore_existing_on_first_run", "web_search", "worker_enabled"):
+    for key in ("create_folder", "ignore_existing_on_first_run", "web_search", "worker_enabled",
+                "theme_title_bold", "theme_show_header"):
         if type(config[key]) is not bool:
             raise ConfigError(key + " 必须为 true 或 false")
     if config["thinking"] not in ("off", "low", "high", "max"):
         raise ConfigError("thinking 必须为 off、low、high 或 max")
     for key in ("control_dir", "work_dir", "control_subdir", "model", "system_prompt",
-                "timezone", "font_regular", "font_bold", "font_symbols", "image_hosts"):
+                "timezone", "font_regular", "font_bold", "font_symbols",
+                "font_latin", "font_cjk", "theme_background", "theme_text",
+                "theme_accent", "theme_muted", "theme_title_align", "theme_body_align",
+                "theme_brand_position", "theme_brand_text", "image_hosts"):
         if not isinstance(config[key], str):
             raise ConfigError(key + " 必须为字符串")
         if len(config[key]) > (12000 if key == 'system_prompt' else 2048):
             raise ConfigError(key + ' 过长')
+    for key in ("theme_background", "theme_text", "theme_accent", "theme_muted"):
+        if not re.fullmatch(r"#[0-9a-fA-F]{6}", config[key]):
+            raise ConfigError(key + " 必须是 #RRGGBB 颜色")
+    for key in ("theme_title_align", "theme_body_align"):
+        if config[key] not in ("left", "center", "right"):
+            raise ConfigError(key + " 必须是 left、center 或 right")
+    if config["theme_brand_position"] not in (
+            "bottom-right", "bottom-left", "top-right", "top-left", "hidden"):
+        raise ConfigError("theme_brand_position 无效")
+    for key, (low, high) in {"theme_title_size": (32, 160),
+                             "theme_body_size": (24, 120)}.items():
+        if type(config[key]) is not int or not low <= config[key] <= high:
+            raise ConfigError(f"{key} 必须为 {low}～{high} 的整数")
     if config["control_dir"].strip() == "0":
         raise ConfigError("control_dir 不能是根目录 0，请使用专用子文件夹")
     if not config["control_subdir"].strip() or not config["model"].strip():

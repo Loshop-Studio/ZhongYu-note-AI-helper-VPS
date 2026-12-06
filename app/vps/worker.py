@@ -24,6 +24,9 @@ HELP = """中育云笔记 AI 助手
 视觉模型可识别同步页面上的手写和文字。新建子文件夹开启独立对话。
 
 /搜索 问题：搜索网页后整理回答，并列出来源
+/ds 114 问题：兼容 Windows 客户端的编号会话标题，114 为 1～256
+/ds 114 del：删除编号 114 绑定的会话
+/money：查询 DeepSeek 账户余额（等同 /余额）
 /会话列表：列出会话，后接页码可翻页
 /清空记忆：重置当前会话上下文，保留历史
 /历史 关键词：检索历史；/历史翻页 页码 关键词 可翻页
@@ -90,8 +93,24 @@ class Worker:
                     f"搜索：{'开启' if self.config['web_search'] else '关闭'}\n"
                     f"当前会话：{current['id']} · {current['title']}\n"
                     f"任务统计：{json.dumps(self.store.counts(), ensure_ascii=False)}")
-        if word in ("/余额", "/DeepSeek余额"):
+        if word in ("/余额", "/DeepSeek余额", "/money"):
             return self.provider().balance()
+        match = re.fullmatch(r"/ds(?:\s+(\d{1,3}))?(?:\s+(del|删除))?", word, re.I)
+        if match:
+            number = int(match.group(1) or 1)
+            if not 1 <= number <= 256:
+                return "会话编号必须是 1～256。"
+            if match.group(2):
+                session_id = self.store.meta(f"ds:{number}")
+                if not session_id:
+                    return f"编号 {number} 尚未绑定会话。"
+                try:
+                    self.store.delete_session(int(session_id))
+                except ValueError as exc:
+                    return str(exc)
+                self.store.set_meta(f"ds:{number}", "")
+                return f"已删除编号 {number} 绑定的会话。"
+            return f"编号 {number} 会话已绑定；请在同一行继续写问题，例如 /ds {number} 这道题怎么做。"
         if word in ("/开启搜索", "/关闭搜索"):
             enabled = word == "/开启搜索"
             self.update("web_search", enabled)
@@ -164,6 +183,22 @@ class Worker:
         except ValueError:
             raise ValueError('请填写有效的正整数编号或页码。') from None
 
+    def compat_question(self, question, folder):
+        """Translate the Windows /ds title protocol into a normal question."""
+        match = re.match(r"^/ds(?:\s+(\d{1,3}))?\s+([\s\S]+)$", question.strip(), re.I)
+        if not match:
+            return question
+        number = int(match.group(1) or 1)
+        if not 1 <= number <= 256:
+            return question
+        text = match.group(2).strip()
+        if not text or text.lower() in ("del", "删除"):
+            return question
+        session = self.store.meta("session:" + folder)
+        if session:
+            self.store.set_meta(f"ds:{number}", session)
+        return text
+
     def prepare(self, job, channel, renderer):
         # Read settings for each question, including changes saved during a batch.
         self.config = load_config(self.data_dir)
@@ -194,6 +229,7 @@ class Worker:
         attempts = self.store.start_attempt(job["id"])
         try:
             question = job["question"].strip() or "请识别笔记中的问题并讲解相关知识点。"
+            question = self.compat_question(question, job["folder"])
             child = self.store.meta("session:" + job["folder"])
             if child and question.replace("／", "/", 1).split()[0] in ("/切换会话","/新对话"):
                 answer = f"当前文件夹对应独立会话 {child}。请回到助手目录，新建同级文件夹开启新对话。"
