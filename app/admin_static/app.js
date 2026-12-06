@@ -150,7 +150,7 @@ async function settingsView() {
   return connections(v)+`<form id="folder-name" class="card settings-section"><h2>平板助手文件夹</h2><label>文件夹名称<input name="name" required maxlength="64" value="${esc(v.folder_name_request||c.control_subdir)}"></label><p>${v.folder_name_request?'等待助手同步改名':'改名后，文件夹中的会话和笔记会保留。'}</p><button>保存文件夹名称</button></form><form id="settings-form"><section class="card settings-section"><h2>回答与配图</h2><div class="form-grid"><label class="toggle full"><input type="checkbox" name="auto_images" ${c.auto_images?'checked':''}>AI 自动搜图 · 向维基共享资源发送简短主题词，每条最多配 1 张</label><label class="toggle"><input type="checkbox" name="reply_images" ${c.reply_images?'checked':''}>允许加载指定网站的图片直链</label><label>可信图片域名（空格分隔）<input name="image_hosts" value="${esc(c.image_hosts)}"></label><label>思考强度<select name="thinking">${[['off','关闭'],['low','低'],['high','标准'],['max','最高']].map(([k,n])=>`<option value="${k}" ${c.thinking===k?'selected':''}>${n}</option>`).join('')}</select></label>${field('max_tokens',c.max_tokens)}${field('max_images',c.max_images)}<label class="toggle full"><input name="web_search" type="checkbox" ${c.web_search?'checked':''}>启用 /搜索（DeepSeek）</label><label class="full">回答风格与系统提示词（保存后对下一条问题生效）<textarea name="system_prompt" maxlength="12000" rows="4">${esc(c.system_prompt)}</textarea></label></div></section><section class="card settings-section"><h2>记忆与处理节奏</h2><p>上下文上限只影响发给模型的内容，不删除历史记录。</p><div class="form-grid">${['history_turns','history_chars','poll_interval_seconds','daily_use_limit','max_ai_requests_per_day'].map(k=>field(k,c[k])).join('')}</div><details class="details"><summary>高级配置：任务、笔记文件夹与渲染</summary><div class="form-grid">${['max_jobs_per_poll','max_attempts','request_timeout_seconds'].map(k=>field(k,c[k])).join('')}<label>时区<input name="timezone" required value="${esc(c.timezone)}"></label>${[['control_dir','提问文件夹 ID'],['work_dir','父文件夹 ID'],['font_regular','正文字体路径（留空自动选择）'],['font_bold','粗体字体路径'],['font_symbols','符号字体路径']].map(([k,n])=>`<label>${n}<input name="${k}" value="${esc(c[k])}"></label>`).join('')}<label class="toggle"><input type="checkbox" name="create_folder" ${c.create_folder?'checked':''}>找不到文件夹时自动创建</label><label class="toggle"><input type="checkbox" name="ignore_existing_on_first_run" ${c.ignore_existing_on_first_run?'checked':''}>首次连接跳过旧笔记</label></div><p class="section-help">绑定目录改名请使用上面的文件夹名称设置。首次扫描选项不改变已登记任务。</p></details><div class="form-actions"><button class="primary" type="submit">保存助手设置</button></div></section></form>
 <section class="card settings-section"><h2>后台访问</h2><p>管理员密码独立于中育账号和模型密钥。</p><button data-action="password">修改管理员密码</button></section>`;
 }
-async function filesView(){const [data,archives]=await Promise.all([api('/api/files'),api('/api/archives',{})]);return `<div class="stack">${archivePanel(archives,false)}<section class="card"><div class="card-header"><h2>导入与导出</h2><small>会话包 · Markdown · JSON</small></div><form id="import-pack" class="actions"><label>会话包或旧版 conversation.json<input required type="file" name="file" accept=".zip,.json"></label><button type="submit">一键导入</button></form>${data.exports.length?`<div class="table-scroll"><table class="file-table"><thead><tr><th>会话文件</th><th>导出时间</th><th>大小</th><th>下载</th></tr></thead><tbody>${data.exports.map(f=>`<tr><td>${esc(f.name.slice(0,48))}${f.name.length>48?'…':''}</td><td>${date(f.modified)}</td><td>${bytes(f.bytes)}</td><td>${f.kind==="bundle"?`<a href="${prefix}/api/files/exports/${encodeURIComponent(f.name)}" download>下载会话包</a>`:`<a href="${prefix}/api/files/exports/${encodeURIComponent(f.name)}/conversation.md" download>Markdown ↗</a><a href="${prefix}/api/files/exports/${encodeURIComponent(f.name)}/conversation.json" download>JSON ↗</a>`}</td></tr>`).join('')}</tbody></table></div>`:empty('还没有导出文件','在「会话管理」中选择会话，点击导出。')}<p class="section-help">导出包含完整问答。图片保留原链接，尚未归档原图。</p></section><section class="card"><div class="card-header"><h2>数据库备份</h2><small>7 份日备份 · 4 份周备份</small></div>${data.backups.length?`<div class="table-scroll"><table class="file-table"><thead><tr><th>备份文件</th><th>生成时间</th><th>大小</th><th>下载</th></tr></thead><tbody>${data.backups.map(f=>`<tr><td>${esc(f.name)}</td><td>${date(f.modified)}</td><td>${bytes(f.bytes)}</td><td><a href="${prefix}/api/files/backups/${encodeURIComponent(f.name)}" download>下载备份 ↗</a></td></tr>`).join('')}</tbody></table></div>`:empty('暂时没有备份','点击「立即备份」创建完整数据库快照。')}<p class="section-help">自动备份在服务运行时执行，手动备份不会自动删除。备份不包含外部账号配置文件。下载到其他设备，可避免备份与服务器一起丢失。</p></section></div>`;}
+async function filesView(){const [data,archives]=await Promise.all([api('/api/files'),api('/api/archives',{})]);return `<div class="stack">${archivePanel(archives,false)}<section class="card"><div class="card-header"><h2>用户端会话历史</h2><small>会话包 · Markdown · JSON</small></div><form id="import-pack" class="actions"><label>会话包或旧版 conversation.json<input required type="file" name="file" accept=".zip,.json"></label><button type="submit">仅导入用户端历史</button></form>${data.exports.length?`<div class="table-scroll"><table class="file-table"><thead><tr><th>会话文件</th><th>导出时间</th><th>大小</th><th>下载</th></tr></thead><tbody>${data.exports.map(f=>`<tr><td>${esc(f.name.slice(0,48))}${f.name.length>48?'…':''}</td><td>${date(f.modified)}</td><td>${bytes(f.bytes)}</td><td>${f.kind==="bundle"?`<a href="${prefix}/api/files/exports/${encodeURIComponent(f.name)}" download>下载会话包</a>`:`<a href="${prefix}/api/files/exports/${encodeURIComponent(f.name)}/conversation.md" download>Markdown ↗</a><a href="${prefix}/api/files/exports/${encodeURIComponent(f.name)}/conversation.json" download>JSON ↗</a>`}</td></tr>`).join('')}</tbody></table></div>`:empty('还没有导出文件','在「会话管理」中选择会话，点击导出。')}<p class="section-help">会话包保存问答和已缓存的配图。需要备份手写页、附件和原始排版时，请使用本页的完整备份。</p></section><section class="card"><div class="card-header"><h2>数据库备份</h2><small>7 份日备份 · 4 份周备份</small></div>${data.backups.length?`<div class="table-scroll"><table class="file-table"><thead><tr><th>备份文件</th><th>生成时间</th><th>大小</th><th>下载</th></tr></thead><tbody>${data.backups.map(f=>`<tr><td>${esc(f.name)}</td><td>${date(f.modified)}</td><td>${bytes(f.bytes)}</td><td><a href="${prefix}/api/files/backups/${encodeURIComponent(f.name)}" download>下载备份 ↗</a></td></tr>`).join('')}</tbody></table></div>`:empty('暂时没有备份','点击「立即备份」创建完整数据库快照。')}<p class="section-help">自动备份在服务运行时执行，手动备份不会自动删除。备份不包含外部账号配置文件。下载到其他设备，可避免备份与服务器一起丢失。</p></section></div>`;}
 const prefix = location.pathname.match(/^\/u\/[0-9a-f]{32}/)?.[0]||'';
 function navigation(s){
   const nav=$('aside nav');
@@ -164,12 +164,17 @@ function navigation(s){
   }
 }
 const versionName=dev=>dev?"开发版":"分发版";
-function archivePanel(archives,multi){return `<section class="card settings-section"><h2>${multi?"所有账号":"当前账号"}的笔记备份与恢复</h2>
-  <p>包含${multi?"各账号":"本账号"}的助手会话、云端文件夹、手写与附件原件。恢复到平板根目录中的独立文件夹。</p>
-  <button data-action="capture-all" ${archives.busy?'disabled':''}>一键备份${multi?"所有账号":"当前账号"}</button> <button data-action="refresh-users">刷新进度</button>
-  <p>${esc(archives.message)}</p>
-  ${archives.files.map(name=>`<p class="actions"><a download href="${prefix}/api/files/archives/${encodeURIComponent(name)}">${esc(name)}</a><button data-action="restore-all" data-title="${esc(name)}" ${archives.busy?'disabled':''}>一键恢复此包</button></p>`).join('')}
-  <form id="restore-hub" class="actions"><label>从文件恢复<input type="file" name="file" required accept=".zip"></label><button ${archives.busy?'disabled':''}>导入并恢复</button></form></section>`;}
+function archivePanel(archives,multi){
+  const restoreAction=multi?'restore-all':'rebuild';
+  const restoreLabel=multi?'一键恢复此包':'导入并在平板新建';
+  return `<section class="card settings-section"><h2>${multi?'所有账号的笔记备份与恢复':'平板笔记与会话备份'}</h2>
+  <p>${multi?'备份各账号的助手会话和原始笔记，恢复到独立文件夹。':'完整备份保存助手目录、原始笔记页和用户端历史。需要删除旧目录时，请在平板自行操作。'}</p>
+  <button data-action="capture-all" ${archives.busy?'disabled':''}>${multi?'一键备份所有账号':'备份当前账号'}</button> <button data-action="refresh-users">刷新进度</button>
+  <p role="status">${esc(archives.message)}</p>
+  ${archives.files.map(name=>`<p class="actions"><a download href="${prefix}/api/files/archives/${encodeURIComponent(name)}">${esc(name)}</a><button data-action="${restoreAction}" data-title="${esc(name)}" ${archives.busy?'disabled':''}>${restoreLabel}</button></p>`).join('')}
+  <form id="restore-hub" data-mode="${multi?'restore':'rebuild'}" class="actions"><label>${multi?'整机备份 ZIP':'完整备份 ZIP、会话 ZIP 或 conversation.json'}<input type="file" name="file" required accept="${multi?'.zip':'.zip,.json'}"></label><button ${archives.busy?'disabled':''}>${restoreLabel}</button></form>
+  ${multi?'':'<p class="section-help">完整备份按原名重建目录和原始笔记。普通会话包按问答文字重新排页。平板同步后可见，之后可在恢复的会话文件夹中新建问题。</p>'}</section>`;
+}
 async function accounts(){
   const [{rows},archives]=await Promise.all([api('/api/accounts',{}),api('/api/archives',{})]);
   return `<section class="stack"><form id="add-account" class="card settings-section"><h2>添加中育账号</h2><div class="actions"><label>昵称 <input name="name" required maxlength="32" placeholder="请使用代号"></label><button class="primary">添加账号</button></div></form>
@@ -261,9 +266,10 @@ document.addEventListener('click',async e=>{
     else if(action==='export'){await api('/api/exports',{session_id:Number(id)});$('#modal').close();toast('导出完成，可直接下载。');if(state.view==='files')await load();else location.hash='files';}
     else if(action==='backup'){await api('/api/backups',{});toast('备份完成，已校验数据库完整性。');await load();}
     else if(action==='toggle-worker'){await api('/api/control',{action:state.status.enabled?'pause':'resume'});toast(state.status.enabled?'已请求暂停，当前任务会先完成。':'已恢复处理。');await load();}
-    else if(action==='capture-all'||action==='restore-all'){
+    else if(action==='capture-all'||action==='restore-all'||action==='rebuild'){
+      if(action==='rebuild'&&!confirm(rebuildNotice))return;
       if(action==='restore-all'&&!confirm('将创建独立的云端恢复副本，并导入本地会话。继续？'))return;
-      await api('/api/archives',{action:action==='capture-all'?'capture':'restore',name:title});await load();
+      await api('/api/archives',{action:action==='capture-all'?'capture':action==='rebuild'?'rebuild':'restore',name:title});await load();
     }
     else if(action==='refresh-users')await load();
     else if(action==='account'){
@@ -280,6 +286,7 @@ document.addEventListener('change',e=>{if(e.target.matches('[data-session]')){
  const id=+e.target.dataset.session;if(e.target.checked)selectedSessions.add(id);else selectedSessions.delete(id);
  $('#selected-count').textContent='已选 '+selectedSessions.size+' 个';
 }});
+const rebuildNotice='将用新编号创建助手目录和笔记，并将用户端绑定到恢复的目录。原有目录和笔记由你自行处理。继续？';
 async function importPack(file){
   if(!file||!file.size||file.size>64*1024*1024)throw Error('请选择 64 MiB 以内的会话包');
   const {upload}=await api('/api/imports',{action:'begin'});
@@ -299,7 +306,8 @@ document.addEventListener('submit',async e=>{
     const fields=Object.fromEntries(new FormData(form));
     if(form.id==='folder-name'){const r=await api('/api/folder-name',{name:fields.name,revision:state.config.revision});toast(r.message);await load();}
     else if(form.id==='restore-hub'){
-      if(!confirm('将按中育账号恢复包中的会话和云笔记副本，继续？'))return;
+      const mode=form.dataset.mode;
+      if(!confirm(mode==='rebuild'?rebuildNotice:'将按中育账号恢复包中的会话和云笔记副本，继续？'))return;
       const file=form.elements.file.files[0];
       const {key}=await api('/api/archive-upload',{action:'begin'});
       try{
@@ -307,8 +315,8 @@ document.addEventListener('submit',async e=>{
           const bytes=new Uint8Array(await file.slice(offset,offset+42000).arrayBuffer());
           await api('/api/archive-upload',{action:'chunk',key,offset,data:btoa(String.fromCharCode(...bytes))});
         }
-        const r=await api('/api/archive-upload',{action:'finish',key});
-        await api('/api/archives',{action:'restore',name:r.name});await load();
+        const r=await api('/api/archive-upload',{action:'finish',key,purpose:mode});
+        await api('/api/archives',{action:mode,name:r.name});await load();
       }catch(e){await api('/api/archive-upload',{action:'cancel',key}).catch(()=>{});throw e;}
     }
     else if(form.id==='import-pack')await importPack(form.elements.file.files[0]);

@@ -62,7 +62,7 @@ def relative(value):
     return value
 
 
-def capture(channel,root,owner,target):
+def capture(channel,root,owner,target,scope=None):
     nodes=tree(channel,root)
     stored=set()
     with zipfile.ZipFile(target,"w",zipfile.ZIP_DEFLATED,allowZip64=True) as z:
@@ -92,6 +92,7 @@ def capture(channel,root,owner,target):
             raise ValueError("备份过程中云目录发生变化，请重试")
         manifest=dict(format="zhongyu-native-v1",owner=owner,pack=uuid.uuid4().hex,
                       created=datetime.datetime.now(datetime.timezone.utc).isoformat(),nodes=nodes)
+        if scope:manifest["scope"]=scope
         z.writestr("native.json",json.dumps(manifest,ensure_ascii=False))
     return len(nodes)
 
@@ -129,6 +130,44 @@ def validate(z,owner):
     return m
 
 
+def restore_note(channel,z,n,fid,pid,user,date,original=None):
+    cli=channel.cli
+    rows=n["resources"]
+    prefix="note_v2/res/%s/%s/%s/"%(user,date,fid)
+    if original:
+        expected=dict(fileId=fid,fileName=n["fileName"],parentId=pid,type="12",fileUrl=original["fileUrl"])
+        zy_upload._check_index([original],expected)
+    else:
+        sts,_=zy_upload.generate_sts_token(cli,user,"note_v2",nonce=fid)
+        endpoint=sts.get("endpoint") or "https://%s.%s.aliyuncs.com"%(sts["bucket"],sts.get("region") or "oss-cn-hangzhou")
+        base=endpoint.replace("https://","http://",1).rstrip("/")+"/"+prefix
+        listing=[]
+        for r in rows:
+            remote=quote(r["remote"],safe="/-._~")
+            zy_upload.oss_put(sts,prefix+remote,z.read("blobs/"+r["sha"]),content_type=mimetypes.guess_type(remote)[0] or "application/octet-stream")
+            page="/storage/emulated/0/Android/data/com.friday.cloudsnote/userNote/%s/note/%s/%s"%(user,fid,r["page"])
+            stamp=datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            listing.append(dict(id=page+"/"+r["local"],fileId=fid,pageName=page,pageIndex=r["index"],
+                md5=r["md5"].upper(),resourceType=r["type"],ossImageUrl=base+remote,
+                createTimeStamp=stamp,updateTimeStamp=stamp,toBeUploaded=False,wasDeleted=False))
+        if listing:zy_upload.save_resource_list(cli,listing)
+        expected=dict(fileId=fid,fileName=n["fileName"],fileUrl=base if rows else "",parentId=pid,type="12")
+        zy_upload._write_index(cli,expected)
+    if rows and any(r["type"]==2 for r in rows):zy_upload._publish_note(cli,expected)
+    else:zy_upload._check_index(channel.children(pid),expected)
+    verify_resources(cli,fid,rows)
+
+
+def verify_resources(cli,fid,rows):
+    actual=index(cli.get_resources(fid))
+    def key(local,md5,page,num,typ):
+        return (page.split("/note/"+fid+"/",1)[1],local[len(page)+1:],num,int(typ),md5)
+    got={key(local,md5,page,num,typ) for local,(md5,page,num,typ,url) in actual.items()}
+    want={(r["page"],r["local"],r["index"],r["type"],r["md5"]) for r in rows}
+    if got!=want:raise ValueError("恢复副本的资源清单不同，请核查；原件保留")
+    for md5,page,num,typ,url in actual.values():read_blob(url,md5)
+
+
 def restore(channel,source,owner,parent="0"):
     cli=channel.cli
     user=zy_upload.get_user_id(cli)
@@ -153,36 +192,6 @@ def restore(channel,source,owner,parent="0"):
             if str(n["type"])=="0":
                 folder(fid,n["fileName"],pid)
                 continue
-            rows=n["resources"]
-            prefix="note_v2/res/%s/%s/%s/"%(user,date,fid)
-            original=records.get(fid)
-            if original:
-                expected=dict(fileId=fid,fileName=n["fileName"],parentId=pid,type="12",fileUrl=original["fileUrl"])
-                zy_upload._check_index([original],expected)
-            else:
-                sts,_=zy_upload.generate_sts_token(cli,user,"note_v2",nonce=fid)
-                endpoint=sts.get("endpoint") or "https://%s.%s.aliyuncs.com"%(sts["bucket"],sts.get("region") or "oss-cn-hangzhou")
-                base=endpoint.replace("https://","http://",1).rstrip("/")+"/"+prefix
-                listing=[]
-                for r in rows:
-                    remote=quote(r["remote"],safe="/-._~")
-                    zy_upload.oss_put(sts,prefix+remote,z.read("blobs/"+r["sha"]),content_type=mimetypes.guess_type(remote)[0] or "application/octet-stream")
-                    page="/storage/emulated/0/Android/data/com.friday.cloudsnote/userNote/%s/note/%s/%s"%(user,fid,r["page"])
-                    stamp=datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                    listing.append(dict(id=page+"/"+r["local"],fileId=fid,pageName=page,pageIndex=r["index"],
-                        md5=r["md5"].upper(),resourceType=r["type"],ossImageUrl=base+remote,
-                        createTimeStamp=stamp,updateTimeStamp=stamp,toBeUploaded=False,wasDeleted=False))
-                if listing:zy_upload.save_resource_list(cli,listing)
-                expected=dict(fileId=fid,fileName=n["fileName"],fileUrl=base if rows else "",parentId=pid,type="12")
-                zy_upload._write_index(cli,expected)
-            if rows and any(r["type"]==2 for r in rows):zy_upload._publish_note(cli,expected)
-            else:zy_upload._check_index(channel.children(pid),expected)
-            actual=index(cli.get_resources(fid))
-            def key(local,md5,page,num,typ):
-                return (page.split("/note/"+fid+"/",1)[1],local[len(page)+1:],num,int(typ),md5)
-            got={key(local,md5,page,num,typ) for local,(md5,page,num,typ,url) in actual.items()}
-            want={(r["page"],r["local"],r["index"],r["type"],r["md5"]) for r in rows}
-            if got!=want:raise ValueError("恢复副本的资源清单不同，请核查；原件保留")
-            for md5,page,num,typ,url in actual.values():read_blob(url,md5)
+            restore_note(channel,z,n,fid,pid,user,date,records.get(fid))
             restored+=1
         return dict(folder=title,folders=len(m["nodes"])-restored+1,notes=restored)

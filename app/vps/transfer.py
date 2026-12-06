@@ -10,7 +10,7 @@ from pathlib import Path
 import secrets
 import time
 import zipfile
-from .settings import configuration_lock
+from .settings import configuration_lock, load_config
 
 MAX_BYTES = 64 * 1024 * 1024
 FIELDS = ("question","answer","created","completed","day","model","images","metadata","outcome","context_epoch")
@@ -40,13 +40,17 @@ def export_bundle(store, selected, directory):
     stage=root/("."+name)
     size=0
     written=set()
+    config=load_config(store.path.parent)
     try:
         with store.db as db, zipfile.ZipFile(stage,"w",compression=zipfile.ZIP_DEFLATED) as z:
             db.execute("BEGIN")
             sessions=[]
             for number in dict.fromkeys(selected):
                 s=dict(store.session(number))
-                doc={"session":s,"exchanges":[]}
+                doc={"session":s,"exchanges":[],"assistant_name":config["control_subdir"],
+                     "source_root":config["control_dir"]}
+                doc["folders"]=[r[0][8:] for r in db.execute(
+                    "SELECT key FROM meta WHERE key LIKE 'session:%' AND value=? ORDER BY key",(str(number),))]
                 for row in db.execute("SELECT * FROM exchanges WHERE session_id=? ORDER BY id",(number,)):
                     item={k:row[k] for k in FIELDS}
                     for k in ("images","metadata"):
@@ -79,6 +83,10 @@ def export_bundle(store, selected, directory):
 def check_doc(doc):
     s=doc["session"]
     rows=doc["exchanges"]
+    if ("folders" in doc and (not isinstance(doc["folders"],list) or
+            not all(isinstance(fid,str) for fid in doc["folders"])) or
+            "source_root" in doc and not isinstance(doc["source_root"],str)):
+        raise ValueError("会话的来源目录无效")
     def stamp(v):return type(v) in (int,float) and math.isfinite(v) and 0<=v<=253402300799
     def epoch(v):return type(v) is int and 0<=v<2**31
     if not isinstance(s["title"],str) or not 1<=len(s["title"])<=500 or not stamp(s["created"]) or not epoch(s["context_epoch"]) or not isinstance(rows,list):
@@ -104,9 +112,10 @@ def snapshot_rows(db,sid):
     return rows
 
 
-def restore(store,source):
+def restore(store,source,resolved=None):
     if source.stat().st_size>MAX_BYTES:raise ValueError("文件超过 64 MiB")
     imported=skipped=turns=0
+    matches=[]
     try:
         import contextlib,re
         with contextlib.ExitStack() as stack,store.db as db:
@@ -133,12 +142,16 @@ def restore(store,source):
                     {k:r.get(k) for k in (*FIELDS,"illustration")} for r in doc["exchanges"]]
                 content=[s["title"],s["created"],s["context_epoch"],normalized]
                 digest=hashlib.sha256(json.dumps(content,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
-                if db.execute("SELECT 1 FROM imported_sessions WHERE digest=?",(digest,)).fetchone():
+                known=db.execute("SELECT session_id FROM imported_sessions WHERE digest=?",(digest,)).fetchone()
+                if known:
+                    if resolved is not None:matches.append((doc,known[0]))
                     skipped+=1
                     continue
                 existing=db.execute("SELECT id FROM sessions WHERE title=? AND created=? AND context_epoch=?",
                                     (s["title"],s["created"],s["context_epoch"])).fetchall()
-                if any(snapshot_rows(db,row["id"])[:len(normalized)]==normalized for row in existing):
+                same=next((row["id"] for row in existing if snapshot_rows(db,row["id"])[:len(normalized)]==normalized),None)
+                if same is not None:
+                    if resolved is not None:matches.append((doc,same))
                     skipped+=1
                     continue
                 sid=db.execute("INSERT INTO sessions(title,created,context_epoch) VALUES (?,?,?)",
@@ -161,6 +174,8 @@ def restore(store,source):
                         db.execute("INSERT INTO imported_images VALUES (?,?,?)",(eid,img["url"],png))
                 imported+=1
                 turns+=len(normalized)
+                if resolved is not None:matches.append((doc,sid))
+        if resolved is not None:resolved.extend(matches)
         return dict(imported=imported,skipped=skipped,turns=turns)
     except (KeyError,TypeError,AttributeError,UnicodeError,RuntimeError,zipfile.BadZipFile,OSError,OverflowError,RecursionError) as exc:
         raise ValueError("会话文件无效或损坏，未导入任何会话") from exc

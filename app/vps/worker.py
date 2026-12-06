@@ -351,6 +351,7 @@ class Worker:
         children = {str(n["fileId"]): str(n.get("fileName") or "新对话") for n in items
                     if str(n.get("type")) == "0" and n.get("fileId") and str(n["fileId"]) not in ("0", folder)
                     and not self.store.meta("disabled:"+str(n["fileId"]))
+                    and not self.store.meta("rebuild-unbound:"+str(n["fileId"]))
                     and not any(n.get(k) for k in ("isRecycleBin","isDeleted","wasDeleted","shared"))}
         first = not self.store.meta("children:" + folder)
         ignore = self.config["ignore_existing_on_first_run"]
@@ -378,7 +379,8 @@ class Worker:
                     db.execute("INSERT INTO meta VALUES (?,?)", ("session:" + sub, str(number)))
                     if not old:
                         db.execute("INSERT INTO meta VALUES (?,?)", ("rename:" + sub, children[sub]))
-            questions = sorted((n for n in notes if is_question(n)),
+            questions = sorted((n for n in notes if is_question(n)
+                                and not self.store.meta("restored-note:" + str(n["fileId"]))),
                                key=lambda n: str(n.get("updateTime") or n.get("createTime") or ""))
             self.store.discover(sub, questions, ignore and bool(old))
             folders.append(sub)
