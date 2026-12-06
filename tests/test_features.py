@@ -42,7 +42,7 @@ class Features(unittest.TestCase):
                 edition.request(path,'ff'*64)
             self.assertTrue(edition.request(path,sig)['developer'])
             self.assertFalse(edition.valid("ZY1-"+"0"*32,sig))
-            self.assertEqual(load_config(path)['daily_use_limit'],35)
+            self.assertEqual(load_config(path)['daily_use_limit'],0)
             self.assertEqual(load_config(path)['system_prompt'],'original')
 
     def test_rich_pages_keep_math_and_images_within_bounds(self):

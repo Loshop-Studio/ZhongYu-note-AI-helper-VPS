@@ -20,8 +20,7 @@ LOG = logging.getLogger("zhongyu.ai")
 HELP = """中育云笔记 AI 助手
 
 在助手目录新建一级会话文件夹，进入后新建笔记提问。回复保存在同一文件夹。
-分发版每日 10 次，开发版可设置（含指令），超额消息静默跳过，零点恢复额度。
-视觉模型可识别同步页面上的手写和文字。新建子文件夹开启独立对话。
+不设每日问答次数上限；问题与指令都不计次。新建子文件夹开启独立对话。
 
 /搜索 问题：搜索网页后整理回答，并列出来源
 /ds 114 问题：兼容 Windows 客户端的编号会话标题，114 为 1～256
@@ -88,7 +87,8 @@ class Worker:
             current = self.store.session(int(session)) if session else self.store.active_session()
             return (f"AI 助手运行中\n模型：{self.config['model']}\n"
                     f"轮询间隔：{self.config['poll_interval_seconds']} 秒\n"
-                    f"每日使用上限：{self.config['daily_use_limit']} 次（含指令）\n"
+                    f"每日使用上限：不限制\n"
+                    f"每日模型请求：不限制\n"
                     f"输出上限：{self.config['max_tokens']} token\n"
                     f"搜索：{'开启' if self.config['web_search'] else '关闭'}\n"
                     f"当前会话：{current['id']} · {current['title']}\n"

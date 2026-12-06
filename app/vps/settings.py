@@ -29,8 +29,8 @@ DEFAULTS = {
     "poll_interval_seconds": 15,
     "max_jobs_per_poll": 5,
     "max_attempts": 3,
-    "max_ai_requests_per_day": 200,
-    "daily_use_limit": 10,
+    "max_ai_requests_per_day": 0,
+    "daily_use_limit": 0,
     "max_tokens": 4000,
     "thinking": "off",
     "web_search": True,
@@ -112,11 +112,11 @@ def update_config(data_dir, changes, revision=None):
             raise ConfigError('包含未知配置字段')
         from .registry import policy
         remote=policy(data_dir)
-        for key,field in (("daily_use_limit","quota"),("system_prompt","prompt")):
+        for key,field in (("system_prompt","prompt"),):
             if remote.get(field) is not None and key in changes and changes[key]!=remote[field]:
                 raise ConfigError("该设置由管理员指定")
         if not edition.developer(data_dir) and any(k in changes and changes[k] != config[k] for k in edition.FIXED):
-            raise ConfigError("分发版固定每日 10 次、北京时间及高中答疑规则")
+            raise ConfigError("分发版固定北京时间及高中答疑规则")
         config.update(changes)
         validate(config)
         save_config(data_dir, config)
@@ -131,7 +131,7 @@ def save_config(data_dir, config):
         stored.update({k: previous[k] for k in edition.FIXED if k in previous})
     from .registry import policy
     remote=policy(data_dir)
-    for key,field in (("system_prompt","prompt"),("daily_use_limit","quota")):
+    for key,field in (("system_prompt","prompt"),):
         if remote.get(field) is not None:
             previous=json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
             stored[key]=previous.get(key,DEFAULTS[key])
@@ -156,8 +156,8 @@ def validate(config):
         raise ConfigError("图片选项无效")
     limits = {
         "poll_interval_seconds": (15, 3600), "max_jobs_per_poll": (1, 20),
-        "max_attempts": (1, 10), "max_ai_requests_per_day": (1, 10000),
-        "daily_use_limit": (1, 10000),
+        "max_attempts": (1, 10), "max_ai_requests_per_day": (0, 10000),
+        "daily_use_limit": (0, 10000),
         "max_tokens": (200, 8192), "request_timeout_seconds": (10, 300),
         "history_turns": (0, 20), "history_chars": (1000, 30000),
         "max_images": (1, 3),
@@ -217,8 +217,6 @@ def load_config(data_dir):
             unknown = set(value) - set(DEFAULTS)
             if unknown:
                 raise ConfigError("未知配置字段：" + ", ".join(sorted(unknown)))
-            if "daily_use_limit" not in value:
-                config["daily_use_limit"] = 6  # Historical pre-limit developer settings
             config.update(value)
         except (json.JSONDecodeError, UnicodeError, ValueError) as exc:
             if isinstance(exc, ConfigError):
@@ -228,9 +226,11 @@ def load_config(data_dir):
         config.update(edition.FIXED)
     from .registry import policy
     remote=policy(data_dir)
-    if remote.get("quota") is not None:config["daily_use_limit"]=remote["quota"]
     if remote.get("prompt") is not None:config["system_prompt"]=remote["prompt"]
     if remote.get("banned"):config["worker_enabled"]=False
+    # Unlimited build: ignore old config, edition and remote quota values.
+    config["daily_use_limit"]=0
+    config["max_ai_requests_per_day"]=0
     return validate(config)
 
 
