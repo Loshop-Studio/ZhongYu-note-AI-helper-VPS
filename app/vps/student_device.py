@@ -106,9 +106,15 @@ def connect(app,env,body):
         folder.mkdir(mode=0o700,parents=True,exist_ok=True)
         with credentials_lock(folder,exclusive=True), contextlib.closing(Store(folder/"worker.sqlite3")) as store:
             store.bind_account(link["credentials"])
+            changes={"worker_enabled":True}
+            if folder!=root and not (folder/"ai_config.json").exists():
+                host_config=load_config(root)
+                for field in ("font_regular","font_bold","font_symbols"):
+                    if host_config[field]:
+                        changes[field]=host_config[field]
             atomic_json(folder/"student-link.json",link)
             registry.setup(folder,registry.read(folder,"device.json").get("name") or name)
-            update_config(folder,{"worker_enabled":True})
+            update_config(folder,changes)
             (folder/"wake.request").touch()
         if hasattr(app,"names"):
             names.setdefault(key,dict(name=name,archived=False))

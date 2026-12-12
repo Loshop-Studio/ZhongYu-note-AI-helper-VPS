@@ -3,7 +3,9 @@ $ErrorActionPreference='Stop'
 $target=if($Legacy){'Win7-x86'}else{'x64'}
 $env:PYTHONUTF8='1'
 Push-Location (Split-Path $PSScriptRoot)
+$originalDataDir=$env:ZY_DATA_DIR
 try {
+    $env:ZY_DATA_DIR=Join-Path (Get-Location) "artifacts/$target/selfcheck"
     if ($Legacy) {
         & $Python deploy/legacy_prepare.py
         if ($LASTEXITCODE) { throw 'Win32 Python 3.8 required' }
@@ -19,4 +21,4 @@ try {
     if($Legacy){ & $Compiler /DLegacy deploy/hub.iss }
     else { & $Compiler deploy/hub.iss }
     if ($LASTEXITCODE) { throw 'Setup failed' }
-} finally {Pop-Location}
+} finally {$env:ZY_DATA_DIR=$originalDataDir; Pop-Location}
