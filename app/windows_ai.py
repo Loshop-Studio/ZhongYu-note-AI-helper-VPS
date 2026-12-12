@@ -11,6 +11,8 @@ from vps.state import Store
 
 
 def main():
+    if "--worker-child" in sys.argv:
+        return ai_worker.main(["--worker-child"])
     if "--cloud-archive" in sys.argv:
         from vps.account_archive import dispatch
         return dispatch(sys.argv)
@@ -36,7 +38,7 @@ def main():
     threading.Thread(target=server.run, daemon=True).start()
     print("管理台", link, flush=True)
     if "--background" not in sys.argv:
-        webbrowser.open(link)
+        webbrowser.open(origin+"/student")
     import ctypes
     ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)
     try:

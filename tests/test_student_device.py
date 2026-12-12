@@ -1,0 +1,79 @@
+import base64
+import contextlib
+import secrets
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"app"))
+from windows_hub import Hub
+from vps.admin import AdminApp,HTTPError
+from vps import student_client as cloud, student_device as device
+from vps.settings import load_config,load_key,student_link
+from vps.state import Store
+
+
+def saved(name,kind="deepseek",revision=1):
+    password="fixture-password-"+name
+    salt=("11" if name=="A" else "22")*16
+    base=cloud.PROVIDERS[kind][1]
+    iv=secrets.token_bytes(12)
+    key="fixture-private-model-key-"+name+kind
+    data,tag=cloud.cipher(password,salt,kind,base,iv).encrypt_and_digest(key.encode())
+    return dict(verified=True,username=name,school=cloud.SXZ,active=kind,salt=salt,revision=revision,
+                keys=[dict(provider=kind,base=base,model=name+"-model",iv=base64.b64encode(iv).decode(),
+                           ciphertext=base64.b64encode(data+tag).decode())])
+
+
+class DeviceIntegration(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root=Path(tmp.name)
+        def login(school,name,password,instance,label,allow_http):
+            return dict(profile=saved(name),token="device-session-"+name)
+        stub=patch.object(cloud,"login",side_effect=login)
+        self.login=stub.start()
+        self.addCleanup(stub.stop)
+
+    def connect(self,app,name,password=None):
+        return device.connect(app,{},dict(school=cloud.SXZ,username=name,password=password or "fixture-password-"+name,
+                                          device="教室一体机 6",allow_http=True))
+
+    def test_switch_keeps_separate_configuration_and_history(self):
+        app=AdminApp(self.root,"http://127.0.0.1")
+        self.connect(app,"A")
+        first=device.selection(self.root)
+        with contextlib.closing(Store(first/"worker.sqlite3")) as store:
+            store.set_meta("fixture-history","only-A")
+        with self.assertRaises(ValueError):
+            self.connect(app,"B","incorrect")
+        self.assertEqual(device.selection(self.root),first)
+        self.connect(app,"B")
+        second=device.selection(self.root)
+        self.assertNotEqual(first,second)
+        with contextlib.closing(Store(second/"worker.sqlite3")) as store:
+            self.assertFalse(store.meta("fixture-history"))
+        self.assertEqual(load_key(second),"fixture-private-model-key-Bdeepseek")
+        self.connect(app,"A")
+        self.assertEqual(device.selection(self.root),first)
+        self.assertNotIn("fixture-private-model-key",(first/"student-link.json").read_text("utf8"))
+        with patch.object(cloud,"post",side_effect=[{"ok":True},{"profile":saved("A","kimi",2)}]) as remote:
+            device.heartbeat(first)
+            self.assertEqual(remote.call_args_list[1].args[1]["revision"],1)
+        self.assertEqual((load_config(first)["provider"],load_key(first)),("kimi","fixture-private-model-key-Akimi"))
+        self.assertTrue(student_link(first)["activated"])
+        self.assertEqual(load_config(second)["provider"],"deepseek")
+
+    def test_hub_matches_existing_accounts_and_internet_vps_is_private(self):
+        hub=Hub(self.root)
+        self.connect(hub,"A");self.connect(hub,"B");self.connect(hub,"A")
+        self.assertEqual(len(hub.names()),2)
+        self.assertEqual({student_link(self.root/"users"/k)["credentials"]["userName"] for k in hub.names()},{"A","B"})
+        public=AdminApp(self.root/"vps","https://vps.example")
+        self.login.reset_mock()
+        with self.assertRaises(HTTPError):
+            self.connect(public,"B")
+        self.login.assert_not_called()

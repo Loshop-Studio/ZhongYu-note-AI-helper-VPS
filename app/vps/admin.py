@@ -23,7 +23,7 @@ from .settings import (ConfigError, atomic_json, config_revision, configuration_
 from .state import Store
 from . import edition
 from .catalog import PROVIDERS
-from .settings import validate_url, save_config
+from .settings import validate_url, save_config, has_credentials, student_link
 
 LOG = logging.getLogger('zhongyu.admin')
 COOKIE = 'zy_admin'
@@ -51,6 +51,8 @@ def valid_password(value):
 
 class AdminApp:
     def __init__(self, data_dir, origin):
+        import threading
+        self.student_lock=threading.RLock()
         self.data_dir = Path(data_dir).resolve()
         self.data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.origin = origin.rstrip('/')
@@ -216,7 +218,7 @@ class AdminApp:
         with self.store() as store:
             return {'account_policy': registry.policy(self.data_dir),
                     'registration_pending': not (edition.offline(self.data_dir) or registry.verified(self.data_dir)),
-                    'needs_setup': not (self.data_dir / 'zy_credentials.json').exists(), 'enabled': config['worker_enabled'], 'phase': store.meta('worker_phase', 'unknown'),
+                    'needs_setup': not has_credentials(self.data_dir), 'enabled': config['worker_enabled'], 'phase': store.meta('worker_phase', 'unknown'),
                     'last_poll': store.meta('last_poll'), 'last_started': store.meta('cycle_started'),
                     'last_finished': store.meta('cycle_finished'), 'last_error': store.meta('last_error', ''),
                     'jobs': store.counts(), 'active_session': dict(store.current_folder_session()),
@@ -429,6 +431,8 @@ class AdminApp:
         return result, []
 
     def save_credentials(self, body):
+        if student_link(self.data_dir):
+            raise HTTPError(409,"此账号使用学生中心配置，请在「中育账号登录 → 设置模型」中保存。")
         try:
             with credentials_lock(self.data_dir, exclusive=True, blocking=False):
                 return self._save_credentials(body)
@@ -497,6 +501,30 @@ class AdminApp:
         return self.config_view()
 
     def __call__(self, env, start_response):
+        path=env.get("PATH_INFO","")
+        if (type(self) is AdminApp and not getattr(self,"workspace_child",False) and
+                path.startswith("/api/") and not path.startswith(("/api/auth/","/api/student/")) and
+                path!="/api/upgrade" and env.get("HTTP_HOST","").lower()==self.host):
+            from .student_device import selection
+            folder=selection(self.data_dir)
+            workspace="original" if folder==self.data_dir else folder.name
+            if ((self.data_dir/"student-active.json").exists() and env["REQUEST_METHOD"]=="POST" and
+                    env.get("HTTP_X_ZY_WORKSPACE")!=workspace):
+                start_response("409 Conflict",[("Content-Type","application/json"),("Cache-Control","no-store")])
+                return [json.dumps({"error":"当前中育账号已切换，请刷新管理台再操作。"}).encode()]
+            respond=start_response
+            def scoped(status,headers):
+                return respond(status,headers+[("X-ZY-Workspace",workspace)] if status.startswith("200") else headers)
+            start_response=scoped
+            if folder!=self.data_dir:
+                with self.student_lock:
+                    target=getattr(self,"workspace_app",None)
+                    if target is None or target.data_dir!=folder:
+                        target=AdminApp(folder,self.origin)
+                        target.workspace_child=True
+                        target.auth_path=self.auth_path
+                        self.workspace_app=target
+                return target(env,start_response)
         headers = [('Cache-Control', 'no-store'), ('X-Content-Type-Options', 'nosniff'),
                    ('Referrer-Policy', 'no-referrer'), ('X-Frame-Options', 'DENY'),
                    ('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")]
@@ -514,7 +542,10 @@ class AdminApp:
                 if env.get('HTTP_ORIGIN') != self.origin:
                     raise HTTPError(403, '来源校验失败，请从后台页面发起操作。')
                 body = self.body(env)
-                if path in ('/api/auth/login', '/api/auth/activate'):
+                if path=='/api/student/connect':
+                    from .student_device import connect
+                    result,extra=connect(self,env,body)
+                elif path in ('/api/auth/login', '/api/auth/activate'):
                     result, extra = self.login(env, body, path.endswith('activate'))
                 else:
                     session = self.authenticate(env)
@@ -522,9 +553,12 @@ class AdminApp:
                         raise HTTPError(403, '页面验证已失效，请刷新后重试。')
                     result, extra = self.mutate(path, body, session)
                 headers.extend(extra)
-            elif path in ('/', '/app.js', '/app.css'):
-                file = self.static / ('index.html' if path == '/' else path[1:])
+            elif path in ('/', '/app.js', '/app.css','/student','/student.js','/student.css'):
+                file = self.static / ('index.html' if path == '/' else 'student.html' if path=='/student' else path[1:])
                 result = None
+            elif path=='/api/student/options':
+                from .student_device import device_name
+                result=dict(device=device_name(self),providers=PROVIDERS,multi=hasattr(self,"names"))
             else:
                 session = self.authenticate(env)
                 if path == '/api/auth/me':

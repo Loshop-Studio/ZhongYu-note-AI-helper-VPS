@@ -13,7 +13,7 @@ import threading
 import time
 import datetime as datetime_module
 
-from vps.settings import DEFAULTS, ConfigError, atomic_json, load_config, load_credentials, load_key, validate_url
+from vps.settings import DEFAULTS, ConfigError, atomic_json, load_config, load_credentials, load_key, validate_url, has_credentials
 from vps.state import AlreadyRunning, Store, instance_lock
 
 
@@ -40,7 +40,7 @@ def check(data_dir, config):
     from vps.render import Renderer
     from vps.worker import apply_timezone
     import zy_upload
-    ready = (data_dir / "zy_credentials.json").exists()
+    ready = has_credentials(data_dir)
     if ready:
         load_credentials(data_dir)
         load_key(data_dir)
@@ -70,6 +70,7 @@ def main(argv=None, parent_stop=None):
     parser = argparse.ArgumentParser(description="中育云笔记 AI 助手（Linux VPS，无桌面控制）")
     parser.add_argument("--data-dir", default=os.environ.get("ZY_DATA_DIR", "~/.local/share/zhongyu-ai"))
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--worker-child",action="store_true",help=argparse.SUPPRESS)
     modes.add_argument("--configure", action="store_true", help="本地交互填写账号和密钥，不联网")
     modes.add_argument("--check", action="store_true", help="离线检查配置、字体和模板，不联网")
     modes.add_argument("--once", action="store_true", help="真实读取并处理一轮（会调用模型和上传回复）")
@@ -87,6 +88,12 @@ def main(argv=None, parent_stop=None):
     os.environ["ZY_DATA_DIR"] = str(data_dir)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stdout)
     try:
+        if args.worker_child:
+            from vps.student_supervisor import parent_stop as watch_parent
+            parent_stop=watch_parent()
+        elif parent_stop is None and not any(value for key,value in vars(args).items() if key!="data_dir"):
+            from vps.student_supervisor import run
+            return run(data_dir)
         config = load_config(data_dir)
         if args.render_demo:
             from vps.render import Renderer
@@ -150,6 +157,10 @@ def main(argv=None, parent_stop=None):
                 worker = Worker(data_dir, store, stop)
                 from vps import registry, edition
                 threading.Thread(target=registry.pulse,args=(data_dir,stop),daemon=True).start()
+                from vps.student_device import presence
+                reporter=threading.Thread(target=presence,args=(data_dir,stop),daemon=True)
+                if not args.once:
+                    reporter.start()
                 while not stop.is_set():
                     if not edition.offline(data_dir) and not registry.verified(data_dir):
                         store.set_meta('worker_phase','paused')
@@ -196,6 +207,9 @@ def main(argv=None, parent_stop=None):
                         if revision() != observed:
                             break
             finally:
+                stop.set()
+                if 'reporter' in locals() and reporter.is_alive():
+                    reporter.join(timeout=5)
                 store.close()
             return 0
     except (ConfigError, AlreadyRunning) as exc:

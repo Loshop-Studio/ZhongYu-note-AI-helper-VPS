@@ -174,6 +174,18 @@ def validate(config):
     return config
 
 
+def student_link(data_dir):
+    path=Path(data_dir)/"student-link.json"
+    try:
+        return json.loads(path.read_text(encoding="utf8"))
+    except FileNotFoundError:
+        return {}
+
+
+def has_credentials(data_dir):
+    return any((Path(data_dir)/name).is_file() for name in ("student-link.json","zy_credentials.json"))
+
+
 def load_config(data_dir):
     path = Path(data_dir) / "ai_config.json"
     config = dict(DEFAULTS)
@@ -192,6 +204,12 @@ def load_config(data_dir):
             if isinstance(exc, ConfigError):
                 raise
             raise ConfigError("ai_config.json 不是有效的 JSON 对象") from None
+    link=student_link(data_dir)
+    if link:
+        model=link["model"]
+        config.update(provider=model["provider"],model=model["model"],deepseek_base_url=model["base"])
+        if link.get("needs_login"):
+            config["worker_enabled"]=False
     if not edition.developer(data_dir):
         config.update(edition.FIXED)
     from .registry import policy
@@ -203,6 +221,9 @@ def load_config(data_dir):
 
 
 def load_credentials(data_dir):
+    link=student_link(data_dir)
+    if link:
+        return dict(link["credentials"])
     path = Path(data_dir) / "zy_credentials.json"
     try:
         value = json.loads(path.read_text(encoding="utf-8-sig"))
@@ -218,6 +239,10 @@ def load_credentials(data_dir):
 
 
 def load_key(data_dir):
+    link=student_link(data_dir)
+    if link:
+        from .student_client import model_key
+        return model_key(link)
     value = os.environ.get("DEEPSEEK_API_KEY", "").strip()
     if not value:
         try:

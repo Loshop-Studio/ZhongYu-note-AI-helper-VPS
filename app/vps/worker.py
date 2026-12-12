@@ -13,7 +13,7 @@ from .titles import placeholder, topic, reconcile
 from .channel import Channel, is_question
 from .provider import DeepSeek, ProviderError, DailyLimit
 from .render import Renderer
-from .settings import atomic_json, load_config, load_credentials, load_key, update_config, credentials_lock
+from .settings import atomic_json, load_config, load_credentials, load_key, update_config, credentials_lock, has_credentials
 
 
 LOG = logging.getLogger("zhongyu.ai")
@@ -329,7 +329,7 @@ class Worker:
         apply_timezone(self.config)
         if not self.config['worker_enabled']:
             return True
-        if not (self.data_dir / "zy_credentials.json").exists():
+        if not has_credentials(self.data_dir):
             self.config["worker_enabled"] = False
             return True
         load_key(self.data_dir)

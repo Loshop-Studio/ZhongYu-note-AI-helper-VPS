@@ -11,7 +11,7 @@ from waitress import create_server
 import ai_worker
 from vps import admin, registry, edition
 from vps.admin import AdminApp, HTTPError
-from vps.settings import load_config, update_config, atomic_json, credentials_lock
+from vps.settings import load_config, update_config, atomic_json, credentials_lock, has_credentials, load_credentials
 from vps.state import Store, instance_lock
 
 ORIGIN="http://127.0.0.1:18766"
@@ -37,12 +37,13 @@ class Account(AdminApp):
             if path=="/api/credentials":
                 if "nickname" in body:
                     body["nickname"]=self.hub.names()[self.data_dir.name]["name"]
-                creds=registry.read(self.data_dir,"zy_credentials.json")
+                creds=load_credentials(self.data_dir) if has_credentials(self.data_dir) else {}
                 def login(c):
                     return (c.get("apiBase","").rstrip("/").casefold(), c.get("userName","").strip().casefold())
                 for other in self.hub.names():
-                    if other!=self.data_dir.name and login(dict(creds,**body))==login(
-                            registry.read(self.data_dir.parent/other,"zy_credentials.json")):
+                    other_folder=self.data_dir.parent/other
+                    if other!=self.data_dir.name and has_credentials(other_folder) and login(dict(creds,**body))==login(
+                            load_credentials(other_folder)):
                         raise HTTPError(409,"此中育账号已存在，请切换账号或恢复已归档账号。")
             return super().mutate(path,body,session)
 
@@ -53,6 +54,7 @@ class Hub(AdminApp):
         from vps.account_archive import Archives,accounts
         self.archives=Archives(self.data_dir,lambda:accounts(self))
         self.lock=threading.RLock()
+        self.student_lock=self.lock
         self.accounts={}
         self.running={}
 
@@ -143,11 +145,14 @@ class Hub(AdminApp):
         path=env["PATH_INFO"]
         m=re.fullmatch("/u/([a-f0-9]{32})(/.*)",path)
         if m and m[1] in self.names() and not self.names()[m[1]]["archived"]:
+            if m[2].startswith(("/api/student/","/student")):
+                start_response("404 Not Found",[])
+                return [b""]
             env=dict(env,PATH_INFO=m[2])
             if m[2].startswith("/api/auth/"):
                 return super().__call__(env,start_response)
             return self.account(m[1])(env,start_response)
-        if path in ("/","/app.js","/app.css","/api/status","/api/accounts","/api/archives","/api/archive-upload") or path.startswith(("/api/auth/","/api/files/archives/")):
+        if path in ("/","/app.js","/app.css","/student","/student.js","/student.css","/api/status","/api/accounts","/api/archives","/api/archive-upload") or path.startswith(("/api/auth/","/api/files/archives/","/api/student/")):
             return super().__call__(env,start_response)
         start_response("404 Not Found",[("Content-Type","application/json")])
         return [b'{"error":"Account unavailable"}']
@@ -163,7 +168,7 @@ class Hub(AdminApp):
                         if v["archived"] and not child.stdin.closed:
                             child.stdin.close()
                         continue
-                    if v["archived"] or not (folder/"zy_credentials.json").exists():
+                    if v["archived"] or not has_credentials(folder):
                         continue
                     cmd=[sys.executable]+([] if getattr(sys,"frozen",False) else [__file__])
                     try:
@@ -197,7 +202,7 @@ def main():
     boot="--boot-service" in sys.argv
     installed=hub_boot.machine_dir()/"data"
     if "--open" in sys.argv:
-        webbrowser.open(ORIGIN)
+        webbrowser.open(ORIGIN+"/student")
         return
     data=installed if boot else Path(os.environ.get("ZY_HUB_DIR") or (installed if installed.exists() else Path.home()/".zhongyu-hub"))
     data.mkdir(parents=True,exist_ok=True)

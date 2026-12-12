@@ -15,7 +15,7 @@ import threading
 import time
 import zipfile
 from vps import notebook_archive as native, transfer
-from vps.settings import credentials_lock, load_config,load_credentials
+from vps.settings import credentials_lock, load_config,load_credentials,has_credentials
 
 
 def run_account(mode,stage):
@@ -62,7 +62,7 @@ def accounts(hub):
     matched={}
     for key in hub.names():
         data=hub.data_dir/"users"/key
-        if not (data/"zy_credentials.json").is_file():continue
+        if not has_credentials(data):continue
         identity=native.account_id(load_credentials(data))
         if identity in matched:raise ValueError("配置中存在重复中育账号")
         matched[identity]=data

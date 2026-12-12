@@ -1,7 +1,7 @@
 [Setup]
 AppId=ZhongYuNoteAI
 AppName=中育云笔记 AI 助手
-AppVersion=2.6.1
+AppVersion=2.7.0
 AppPublisher=nickfox395
 DefaultDirName={localappdata}\Programs\ZhongYuAI
 PrivilegesRequired=lowest

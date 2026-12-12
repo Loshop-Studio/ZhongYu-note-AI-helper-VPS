@@ -1,5 +1,9 @@
 'use strict';
 const $ = (s) => document.querySelector(s);
+for(const parent of [document.querySelector('#login-form'),document.querySelector('.sidebar-bottom')]){
+  const link=document.createElement('a');link.href='/student';link.textContent='中育账号登录 / 切换账号';
+  parent.prepend(link);
+}
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const state = {view:'overview', csrf:'', page:1, sessionPage:1, q:'', session:'', config:null, status:null, seq:0};
 let activation = new URLSearchParams(location.hash.slice(1)).get('activate');
@@ -15,7 +19,11 @@ function toast(message, bad=false) { const el=$('#toast'); el.textContent=messag
 async function api(path, body) {
   const options={credentials:'same-origin', headers:{}};
   if (body !== undefined) { options.method='POST';options.headers={'Content-Type':'application/json','X-CSRF-Token':state.csrf};options.body=JSON.stringify(body); }
+  if(state.workspace)options.headers['X-ZY-Workspace']=state.workspace;
   const response=await fetch(prefix+path,options);
+  const workspace=response.headers.get('X-ZY-Workspace');
+  if(workspace&&state.workspace&&workspace!==state.workspace){location.reload();throw Error('正在切换账号');}
+  if(workspace)state.workspace=workspace;
   const result=await response.json();
   if (!response.ok) { if(response.status===401 && !path.includes('/auth/'))showAuth();const error=new Error(result.error||'请求失败，请重试。');error.status=response.status;throw error; }
   return result;
