@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 UNIT = "zhongyu-online-upgrade"
 
 
-VERSION = "v2.7.2"
+VERSION = "v2.7.3"
 SETUP = "ZhongYuAI-Setup-Win7-x86.exe" if sys.maxsize<2**32 else "ZhongYuAI-Setup-x64.exe"
 
 
