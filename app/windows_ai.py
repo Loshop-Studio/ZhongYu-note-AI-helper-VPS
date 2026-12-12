@@ -38,7 +38,7 @@ def main():
     threading.Thread(target=server.run, daemon=True).start()
     print("管理台", link, flush=True)
     if "--background" not in sys.argv:
-        webbrowser.open(origin+"/student")
+        webbrowser.open(origin)
     import ctypes
     ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)
     try:

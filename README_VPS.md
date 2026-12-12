@@ -1,5 +1,7 @@
 # 中育云笔记 AI 助手 · Linux VPS 版
 
+新版在运行端首页直接使用中育账号和密码登录，可管理本人的助手设置、会话和历史。旧部署使用原学校和原账号登录后可以沿用原目录。学生页面支持普通 HTML 表单。Windows 本机维护使用 `/admin`，公网 VPS 使用统一的助手首页。详见 [统一登录和 Windows 7 安装包](README.md#使用同一个中育账号)。
+
 入口：`app/ai_worker.py`。运行时只加载 `app/vps/`、`zy_client.py` 和 `zy_upload.py`；不加载原版 `control_bot.py`、托盘、tkinter、鼠标或屏幕操作模块。原 Windows 代码保留用于对照，但不会被安装器和 Docker 镜像打包进运行目录。
 
 ## 功能

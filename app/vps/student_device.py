@@ -9,6 +9,7 @@ import secrets
 import socket
 import sqlite3
 import time
+from urllib.parse import urlsplit
 
 from . import registry, student_client as cloud
 from .settings import (atomic_json, credentials_lock, has_credentials, load_credentials,
@@ -44,89 +45,136 @@ def matches(folder,school,name):
     if not has_credentials(folder):
         return False
     c=load_credentials(folder)
-    return (c["apiBase"].rstrip("/"),c["userName"])==(school,name)
+    return (school_origin(c["apiBase"]),c["userName"])==(school_origin(school),name)
 
 
-def remote_access(app,env,school,name):
-    if not app.secure:
-        return
-    # An Internet-facing private VPS must not let an unrelated student displace its owner.
-    from .admin import HTTPError
-    if matches(selection(app.data_dir),school,name):
-        return
-    from http.cookies import SimpleCookie, CookieError
-    try:
-        cookie=SimpleCookie(env.get("HTTP_COOKIE","")).get("__Host-zy_switch")
-        proof,expiry=getattr(app,"student_switch",("",0))
-        if cookie and expiry>time.time() and secrets.compare_digest(proof,cookie.value):
-            return
-    except CookieError:
-        pass
-    try:
-        app.authenticate(env)
-    except HTTPError:
-        raise HTTPError(403,"此 VPS 已限制账号切换。请从已登录的本机管理台切换，或用当前绑定的中育账号登录。") from None
+def school_origin(value):
+    parsed=urlsplit(value.rstrip("/"))
+    if parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path:
+        return value.rstrip("/")
+    default=80 if parsed.scheme=="http" else 443
+    return (parsed.scheme,parsed.hostname,parsed.port or default)
+
+
+def workspace(app,school,name):
+    root=app.data_dir
+    if hasattr(app,"names"):
+        names=app.names()
+        owner=account_key(school,name)
+        for key,row in names.items():
+            folder=root/"users"/key
+            if row.get("student_owner")==owner or matches(folder,school,name):
+                if row["archived"]:
+                    raise ValueError("此账号已归档，请先在一体机管理台恢复账号。")
+                return folder
+        key=secrets.token_hex(16)
+        folder=app.account(key).data_dir
+        names[key]=dict(name=name,archived=False,student_owner=owner)
+        atomic_json(root/"accounts.json",names)
+        return folder
+    if matches(root,school,name):
+        return root
+    return root/"student-users"/account_key(school,name)
+
+
+def account_key(school,name):
+    return hashlib.sha256(json.dumps([school,name]).encode()).hexdigest()
+
+
+def apply_link(app,folder,link):
+    root=app.data_dir
+    with credentials_lock(folder,exclusive=True):
+        identity=link["credentials"]
+        if matches(folder,identity["apiBase"],identity["userName"]):
+            identity["apiBase"]=load_credentials(folder)["apiBase"]
+        changes={"worker_enabled":True}
+        if folder!=root and not (folder/"ai_config.json").exists():
+            host_config=load_config(root)
+            changes.update({k:host_config[k] for k in ("font_regular","font_bold","font_symbols") if host_config[k]})
+        atomic_json(folder/"student-link.json",link)
+        registry.setup(folder,registry.read(folder,"device.json").get("name") or link["credentials"]["userName"])
+        update_config(folder,changes)
+        (folder/"wake.request").touch()
+    if not hasattr(app,"names"):
+        key="original" if folder==root else folder.name
+        if app.secure:
+            # Each verified student on a shared VPS controls their own worker.
+            path=root/"student-vps-users.json"
+            users=json.loads(path.read_text("utf8")) if path.exists() else []
+            if key not in users:
+                atomic_json(path,users+[key])
+        else:
+            atomic_json(root/"student-active.json",{"workspace":key})
 
 
 def connect(app,env,body):
+    from . import student_sessions
     school=str(body.get("school","")).strip().rstrip("/")
-    if school in ("http://sxz.school.zykj.org","http://sxz.api.zykj.org:80"):
-        school=cloud.SXZ
     name=str(body.get("username","")).strip()
     password=body.get("password")
     label=str(body.get("device","")).strip() or device_name(app)
+    allow_http=body.get("allow_http") is True
     if not name or len(name)>256 or not isinstance(password,str) or not 1<=len(password)<=256 or len(label)>64:
         raise ValueError("请填写有效的中育账号、密码和设备名称。")
     with app.student_lock:
-        remote_access(app,env,school,name)
         instance=machine(app.data_dir)
-    auth=cloud.login(school,name,password,instance,label,body.get("allow_http") is True)
+    auth=cloud.login(school,name,password,instance,label,allow_http)
     profile,token=auth["profile"],auth["token"]
     if not profile["verified"] or profile["username"].casefold()!=name.casefold():
         raise ValueError("学生中心未确认此中育账号。")
-    if body.get("settings") is not None:
-        if not isinstance(body["settings"],dict):
-            raise ValueError("模型设置格式无效。")
-        profile=cloud.save_model(profile,password,token,body["settings"])
-    link=cloud.binding(profile,password,token,label)
     school,name=profile["school"],profile["username"]
     with app.student_lock:
-        remote_access(app,env,school,name)
-        root=app.data_dir
-        if hasattr(app,"names"):
-            names=app.names()
-            key=next((k for k in names if matches(root/"users"/k,school,name)),None)
-            if key and names[key]["archived"]:
-                raise ValueError("此账号已归档，请先在一体机管理台恢复账号。")
-            key=key or secrets.token_hex(16)
-            folder=app.account(key).data_dir
-        else:
-            key=hashlib.sha256(json.dumps([school,name]).encode()).hexdigest()
-            folder=root if matches(root,school,name) else root/"student-users"/key
+        folder=workspace(app,school,name)
         folder.mkdir(mode=0o700,parents=True,exist_ok=True)
-        with credentials_lock(folder,exclusive=True), contextlib.closing(Store(folder/"worker.sqlite3")) as store:
-            store.bind_account(link["credentials"])
-            changes={"worker_enabled":True}
-            if folder!=root and not (folder/"ai_config.json").exists():
-                host_config=load_config(root)
-                for field in ("font_regular","font_bold","font_symbols"):
-                    if host_config[field]:
-                        changes[field]=host_config[field]
-            atomic_json(folder/"student-link.json",link)
-            registry.setup(folder,registry.read(folder,"device.json").get("name") or name)
-            update_config(folder,changes)
-            (folder/"wake.request").touch()
-        if hasattr(app,"names"):
-            names.setdefault(key,dict(name=name,archived=False))
-            atomic_json(root/"accounts.json",names)
-        else:
-            atomic_json(root/"student-active.json",{"workspace":"original" if folder==root else key})
-        headers=[]
-        if app.secure:
-            switch=secrets.token_urlsafe(32)
-            app.student_switch=(switch,time.time()+900)
-            headers.append(("Set-Cookie","__Host-zy_switch="+switch+"; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=900"))
-    return dict(username=name,device=label,provider=profile["active"],model=link["model"]["model"]),headers
+        local_school=load_credentials(folder)["apiBase"] if matches(folder,school,name) else school
+        with contextlib.closing(Store(folder/"worker.sqlite3")) as store:
+            store.bind_account(dict(apiBase=local_school,userName=name))
+        fields=body.get("settings")
+        if fields is None and body.get("import_legacy") is True and not profile["keys"] and matches(folder,school,name):
+            from .settings import load_key
+            config=load_config(folder)
+            fields=dict(provider=config["provider"],base=config["deepseek_base_url"],model=config["model"],
+                        key=load_key(folder,allow_environment=False))
+        if fields is not None:
+            if not isinstance(fields,dict):
+                raise ValueError("模型设置格式无效。")
+            profile=cloud.save_model(profile,password,token,fields)
+        problem=""
+        link=None
+        if profile["active"]:
+            try:
+                link=cloud.binding(profile,password,token,label)
+            except ValueError as exc:
+                problem=str(exc)
+        if link:
+            apply_link(app,folder,link)
+        context=dict(school=school,name=name,password=password,label=label,allow_http=allow_http,
+                     salt=profile["salt"],revision=profile["revision"],problem=problem,provider=profile["active"],token=token,local_school=local_school)
+        headers=student_sessions.issue(app,env,folder,context)
+    return dict(username=name,device=label,provider=profile["active"],model=link["model"]["model"] if link else "",
+                configured=bool(link),workspace="/"),headers
+
+
+def save_student_model(app,env,folder,ctx,data):
+    from . import student_sessions
+    fields={k:data.get(k,"") for k in ("provider","base","model","key")}
+    profile=dict(salt=ctx["salt"],school=ctx["school"],username=ctx["name"],revision=int(data["revision"]))
+    password=ctx["password"]
+    with app.student_lock:
+        link=student_link(folder)
+        token=link["token"] if link and not ctx.get("problem") and not link.get("needs_login") else ctx["token"]
+        try:
+            saved=cloud.save_model(profile,password,token,fields)
+        except cloud.SessionExpired:
+            auth=cloud.login(ctx["school"],ctx["name"],password,machine(app.data_dir),ctx["label"],ctx["allow_http"])
+            fresh=auth["profile"]
+            if not fresh["verified"] or (fresh["school"],fresh["username"],fresh["salt"])!=(ctx["school"],ctx["name"],ctx["salt"]):
+                raise ValueError("账号已变化，请重新登录。")
+            token=auth["token"]
+            saved=cloud.save_model(profile,password,token,fields)
+        new_link=cloud.binding(saved,password,token,ctx["label"])
+        apply_link(app,folder,new_link)
+        return student_sessions.issue(app,env,folder,dict(ctx,revision=saved["revision"],provider=saved["active"],problem="",token=token))
 
 
 def heartbeat(folder):
@@ -145,10 +193,11 @@ def heartbeat(folder):
     profile=reply.get("profile")
     if profile:
         creds=link["credentials"]
-        if (profile["salt"],profile["school"],profile["username"])!=(link["salt"],creds["apiBase"],creds["userName"]):
+        if (profile["salt"],school_origin(profile["school"]),profile["username"])!=(link["salt"],school_origin(creds["apiBase"]),creds["userName"]):
             raise ValueError("账号绑定发生变化，请重新登录。")
         try:
             updated=cloud.binding(profile,creds["password"],link["token"],link["label"])
+            updated["credentials"]["apiBase"]=creds["apiBase"]
         except ValueError:
             cloud.post(cloud.PORTAL+"heartbeat",{"phase":"error"},link["token"])
             raise

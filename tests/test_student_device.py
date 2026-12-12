@@ -33,6 +33,8 @@ class DeviceIntegration(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root=Path(tmp.name)
         def login(school,name,password,instance,label,allow_http):
+            if password!="fixture-password-"+name:
+                raise ValueError("学校未接受测试密码")
             return dict(profile=saved(name),token="device-session-"+name)
         stub=patch.object(cloud,"login",side_effect=login)
         self.login=stub.start()
@@ -67,13 +69,14 @@ class DeviceIntegration(unittest.TestCase):
         self.assertTrue(student_link(first)["activated"])
         self.assertEqual(load_config(second)["provider"],"deepseek")
 
-    def test_hub_matches_existing_accounts_and_internet_vps_is_private(self):
+    def test_hub_matches_existing_accounts_and_vps_login_is_independent(self):
         hub=Hub(self.root)
         self.connect(hub,"A");self.connect(hub,"B");self.connect(hub,"A")
         self.assertEqual(len(hub.names()),2)
         self.assertEqual({student_link(self.root/"users"/k)["credentials"]["userName"] for k in hub.names()},{"A","B"})
         public=AdminApp(self.root/"vps","https://vps.example")
         self.login.reset_mock()
-        with self.assertRaises(HTTPError):
-            self.connect(public,"B")
-        self.login.assert_not_called()
+        self.connect(public,"B")
+        self.login.assert_called_once()
+        self.assertFalse((public.data_dir/"student-active.json").exists())
+        self.assertTrue((public.data_dir/"student-vps-users.json").exists())

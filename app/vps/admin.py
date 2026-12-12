@@ -72,6 +72,7 @@ class AdminApp:
             db.executescript('''
                 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,csrf TEXT NOT NULL,expires REAL NOT NULL);
+                CREATE TABLE IF NOT EXISTS student_web(token TEXT PRIMARY KEY,csrf TEXT NOT NULL,scope TEXT NOT NULL,context BLOB NOT NULL,expires REAL NOT NULL);
                 CREATE TABLE IF NOT EXISTS attempts(at REAL NOT NULL,peer TEXT NOT NULL);
                 CREATE INDEX IF NOT EXISTS attempts_at ON attempts(at);
                 CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY,at REAL NOT NULL,action TEXT NOT NULL);
@@ -111,7 +112,7 @@ class AdminApp:
             if reset:
                 db.execute('DELETE FROM sessions')
             self.audit(db, 'setup_link_created')
-        return self.origin + '/#activate=' + token
+        return self.origin + '/admin#activate=' + token
 
     @staticmethod
     def audit(db, action):
@@ -502,6 +503,16 @@ class AdminApp:
 
     def __call__(self, env, start_response):
         path=env.get("PATH_INFO","")
+        if (path=="/student" or path.startswith(("/student/","/api/student/")) or
+                (self.secure and path in ("/admin","/api/auth/login","/api/auth/activate"))):
+            start_response("410 Gone",[("Content-Type","text/plain; charset=utf-8"),("Cache-Control","no-store")])
+            return ["此入口已关闭。请打开助手首页。".encode("utf8")]
+        if (path=="/" or path.startswith("/me/")) and not hasattr(self,"hub"):
+            from .student_web import serve
+            return serve(self,env,start_response)
+        if self.secure and type(self) is AdminApp and path.startswith("/api/"):
+            start_response("401 Unauthorized",[("Content-Type","application/json"),("Cache-Control","no-store")])
+            return [b'{"error":"Sign in at /"}']
         if (type(self) is AdminApp and not getattr(self,"workspace_child",False) and
                 path.startswith("/api/") and not path.startswith(("/api/auth/","/api/student/")) and
                 path!="/api/upgrade" and env.get("HTTP_HOST","").lower()==self.host):
@@ -542,10 +553,7 @@ class AdminApp:
                 if env.get('HTTP_ORIGIN') != self.origin:
                     raise HTTPError(403, '来源校验失败，请从后台页面发起操作。')
                 body = self.body(env)
-                if path=='/api/student/connect':
-                    from .student_device import connect
-                    result,extra=connect(self,env,body)
-                elif path in ('/api/auth/login', '/api/auth/activate'):
+                if path in ('/api/auth/login', '/api/auth/activate'):
                     result, extra = self.login(env, body, path.endswith('activate'))
                 else:
                     session = self.authenticate(env)
@@ -553,12 +561,9 @@ class AdminApp:
                         raise HTTPError(403, '页面验证已失效，请刷新后重试。')
                     result, extra = self.mutate(path, body, session)
                 headers.extend(extra)
-            elif path in ('/', '/app.js', '/app.css','/student','/student.js','/student.css'):
-                file = self.static / ('index.html' if path == '/' else 'student.html' if path=='/student' else path[1:])
+            elif path in ('/', '/admin','/app.js','/app.css','/workspace.css','/workspace.js'):
+                file = self.static / ('index.html' if path in ('/','/admin') else path[1:])
                 result = None
-            elif path=='/api/student/options':
-                from .student_device import device_name
-                result=dict(device=device_name(self),providers=PROVIDERS,multi=hasattr(self,"names"))
             else:
                 session = self.authenticate(env)
                 if path == '/api/auth/me':

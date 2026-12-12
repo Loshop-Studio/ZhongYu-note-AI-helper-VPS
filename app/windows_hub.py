@@ -145,14 +145,14 @@ class Hub(AdminApp):
         path=env["PATH_INFO"]
         m=re.fullmatch("/u/([a-f0-9]{32})(/.*)",path)
         if m and m[1] in self.names() and not self.names()[m[1]]["archived"]:
-            if m[2].startswith(("/api/student/","/student")):
+            if m[2].startswith(("/api/student/","/student","/me/")):
                 start_response("404 Not Found",[])
                 return [b""]
             env=dict(env,PATH_INFO=m[2])
             if m[2].startswith("/api/auth/"):
                 return super().__call__(env,start_response)
             return self.account(m[1])(env,start_response)
-        if path in ("/","/app.js","/app.css","/student","/student.js","/student.css","/api/status","/api/accounts","/api/archives","/api/archive-upload") or path.startswith(("/api/auth/","/api/files/archives/","/api/student/")):
+        if path in ("/","/admin","/app.js","/app.css","/student","/workspace.js","/workspace.css","/api/status","/api/accounts","/api/archives","/api/archive-upload") or path.startswith(("/student/","/api/auth/","/api/files/archives/","/api/student/","/me/")):
             return super().__call__(env,start_response)
         start_response("404 Not Found",[("Content-Type","application/json")])
         return [b'{"error":"Account unavailable"}']
@@ -202,7 +202,7 @@ def main():
     boot="--boot-service" in sys.argv
     installed=hub_boot.machine_dir()/"data"
     if "--open" in sys.argv:
-        webbrowser.open(ORIGIN+"/student")
+        webbrowser.open(ORIGIN)
         return
     data=installed if boot else Path(os.environ.get("ZY_HUB_DIR") or (installed if installed.exists() else Path.home()/".zhongyu-hub"))
     data.mkdir(parents=True,exist_ok=True)
@@ -210,7 +210,7 @@ def main():
     app=Hub(data)
     if "--open-setup" in sys.argv:
         with app.auth() as db: configured=bool(app.setting(db,"password"))
-        link=ORIGIN if configured else app.setup_link()
+        link=ORIGIN+"/admin" if configured else app.setup_link()
         webbrowser.open(link)
         return
     if "--reset-access" in sys.argv:

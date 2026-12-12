@@ -1,14 +1,19 @@
 [Setup]
 AppId=ZhongYuNoteAI
 AppName=中育云笔记 AI 助手
-AppVersion=2.7.0
+AppVersion=2.7.1
 AppPublisher=nickfox395
 DefaultDirName={localappdata}\Programs\ZhongYuAI
 PrivilegesRequired=lowest
+#ifdef Legacy
+MinVersion=6.1sp1
+OutputBaseFilename=ZhongYuAI-Setup-Win7-x86
+#else
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-OutputDir=..\artifacts
 OutputBaseFilename=ZhongYuAI-Setup-x64
+#endif
+OutputDir=..\artifacts
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern

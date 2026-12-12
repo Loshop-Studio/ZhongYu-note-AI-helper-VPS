@@ -362,9 +362,11 @@ class Installer:
                 'app = AdminApp(sys.argv[1], sys.argv[2])\n'
                 'with app.auth() as db:\n'
                 '    configured = bool(app.setting(db, "password"))\n'
-                'print(app.origin if configured else app.setup_link())\n')
-        link = self.app_run(['-c', code, self.data, self.origin], capture_output=True, text=True).stdout.strip()
-        print('\n安装完成。管理台入口（首次使用按链接设置管理员密码）\n' + link)
+                'print(app.origin+"/admin" if configured else app.setup_link())\n')
+        link = None if self.origin.startswith('https://') else self.app_run(['-c', code, self.data, self.origin], capture_output=True, text=True).stdout.strip()
+        print('\n助手首页\n' + self.origin)
+        if link:
+            print('设备管理台入口\n' + link)
         print('代码版本 ' + self.args.revision)
         print('数据目录 ' + str(self.data) + '\n升级前备份 ' + str(self.backup))
         print('查看服务 ' + ' '.join(self.ctl) + ' status ' + ' '.join(SERVICES))

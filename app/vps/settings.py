@@ -111,6 +111,10 @@ def update_config(data_dir, changes, revision=None):
 def save_config(data_dir, config):
     path = Path(data_dir) / 'ai_config.json'
     stored = dict(config)
+    if student_link(data_dir) and (Path(data_dir)/"zy_credentials.json").exists():
+        previous=json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
+        for key in ("provider","deepseek_base_url","model"):
+            stored[key]=previous.get(key,DEFAULTS[key])
     if path.exists() and not edition.developer(data_dir):
         previous = json.loads(path.read_text(encoding="utf-8-sig"))
         stored.update({k: previous[k] for k in edition.FIXED if k in previous})
@@ -238,12 +242,12 @@ def load_credentials(data_dir):
     return value
 
 
-def load_key(data_dir):
+def load_key(data_dir, allow_environment=True):
     link=student_link(data_dir)
     if link:
         from .student_client import model_key
         return model_key(link)
-    value = os.environ.get("DEEPSEEK_API_KEY", "").strip()
+    value = os.environ.get("DEEPSEEK_API_KEY", "").strip() if allow_environment else ""
     if not value:
         try:
             value = (Path(data_dir) / "deepseek_key.txt").read_text(encoding="utf-8-sig").strip()
