@@ -66,6 +66,7 @@ class StudentWorkspace(unittest.TestCase):
         self.assertEqual(self.a.req("/me/sessions")[0],303)
         self.assertEqual(self.a.req("/me/api/files")[0],401)
         self.assertIn('action="/"',self.a.req("/")[1])
+        self.assertNotIn("zyid.spacy.top",self.a.req("/")[1])
 
     def test_concurrent_browsers_can_only_manage_their_own_records(self):
         cookies=[]

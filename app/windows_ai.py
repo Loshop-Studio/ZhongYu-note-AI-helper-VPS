@@ -32,11 +32,8 @@ def main():
         return 0
     server = create_server(app, host="127.0.0.1", port=18765, max_request_body_size=65536)
     Store(data / "worker.sqlite3").close()
-    with app.auth() as db:
-        configured = bool(app.setting(db, "password"))
-    link = origin if configured else app.setup_link()
     threading.Thread(target=server.run, daemon=True).start()
-    print("管理台", link, flush=True)
+    print("中育学习助手", origin, flush=True)
     if "--background" not in sys.argv:
         webbrowser.open(origin)
     import ctypes

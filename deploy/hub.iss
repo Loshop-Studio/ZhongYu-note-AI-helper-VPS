@@ -33,7 +33,7 @@ Name: "{commonprograms}\中育云笔记多账户"; Filename: "{app}\ZhongYuHub.e
 Name: "{commonprograms}\中育多账户首次设置"; Filename: "{app}\SetupHub.cmd"
 
 [Run]
-Filename: "{app}\ZhongYuHub.exe"; Parameters: "--open-setup"; Description: "设置管理员密码并打开管理台"; Flags: postinstall skipifsilent runascurrentuser
+Filename: "{app}\ZhongYuHub.exe"; Parameters: "--open"; Description: "打开中育学习助手"; Flags: postinstall skipifsilent runascurrentuser
 
 [UninstallRun]
 Filename: "{sys}\schtasks.exe"; Parameters: "/End /TN ZhongYuHub"; Flags: runhidden

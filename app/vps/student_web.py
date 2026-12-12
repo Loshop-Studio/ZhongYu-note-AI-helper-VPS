@@ -33,7 +33,7 @@ def page(title,body):
             '<meta name="viewport" content="width=device-width,initial-scale=1"><title>'+esc(title)+' · 中育助手</title>'
             '<link rel="stylesheet" href="/workspace.css"><script defer src="/workspace.js"></script></head>'
             '<body><header><strong>中育学习助手</strong></header><main><h1>'+
-            esc(title)+'</h1>'+body+'<footer><a href="https://zyid.spacy.top/">查看跨设备同步状态</a></footer></main></body></html>')
+            esc(title)+'</h1>'+body+'</main></body></html>')
 
 
 def signin(app,env,headers):
@@ -87,6 +87,7 @@ def dashboard(app,folder,ctx,csrf,query):
     if link:
         action="pause" if conf["worker_enabled"] else "resume"
         body+=form("control",csrf,hidden("action",action),"暂停本人的助手" if action=="pause" else "恢复本人的助手")
+    body+='<p><a href="https://zyid.spacy.top/">查看跨设备同步状态</a></p>'
     return page(ctx["name"]+' 的助手',body+form("logout",csrf,"","退出 / 切换账号"))
 
 

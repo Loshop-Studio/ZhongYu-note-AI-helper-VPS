@@ -219,13 +219,11 @@ def main():
     import ctypes
     with instance_lock(data):
         server=create_server(app,host="127.0.0.1",port=18766,max_request_body_size=65536)
-        with app.auth() as db:ready=bool(app.setting(db,"password"))
-        url=ORIGIN if ready or boot else app.setup_link()
-        if not boot:print(url,flush=True)
+        if not boot:print(ORIGIN,flush=True)
         stop=threading.Event()
         manager=threading.Thread(target=app.supervise,args=(stop,),daemon=True)
         manager.start()
-        if not boot and "--background" not in sys.argv:webbrowser.open(url)
+        if not boot and "--background" not in sys.argv:webbrowser.open(ORIGIN)
         ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)
         try:
             server.run()
