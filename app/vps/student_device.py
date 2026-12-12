@@ -97,18 +97,13 @@ def apply_link(app,folder,link):
         (folder/"wake.request").touch()
     if not hasattr(app,"names"):
         key="original" if folder==root else folder.name
-        if app.secure:
-            # Each verified student on a shared VPS controls their own worker.
-            path=root/"student-vps-users.json"
-            users=json.loads(path.read_text("utf8")) if path.exists() else []
-            if key not in users:
-                atomic_json(path,users+[key])
-        else:
-            atomic_json(root/"student-active.json",{"workspace":key})
+        atomic_json(root/"student-active.json",{"workspace":key})
 
 
 def connect(app,env,body):
     from . import student_sessions
+    if app.personal_vps:
+        raise ValueError("个人端只使用设置中保存的中育账号。")
     school=str(body.get("school","")).strip().rstrip("/")
     name=str(body.get("username","")).strip()
     password=body.get("password")
@@ -183,7 +178,7 @@ def heartbeat(folder):
         return
     with contextlib.closing(sqlite3.connect(str(folder/"worker.sqlite3"))) as db:
         row=db.execute("SELECT value FROM meta WHERE key='worker_phase'").fetchone()
-    phase=row[0] if row and row[0] in ("idle","processing","paused","error") else "signed_in"
+    phase=row[0] if row and row[0] in ("idle","processing","paused","error") else "idle"
     if not load_config(folder)["worker_enabled"]:
         phase="paused"
     if not link.get("activated"):
@@ -213,9 +208,16 @@ def heartbeat(folder):
 
 def presence(folder,stop):
     import logging
+    next_personal = 0
     while not stop.is_set():
         previous=student_link(folder)
         try:
+            if (folder/"personal-sync.json").is_file():
+                from .personal_sync import publish_pending, refresh
+                publish_pending(folder)
+                if time.monotonic() >= next_personal:
+                    refresh(folder)
+                    next_personal = time.monotonic() + 60
             heartbeat(folder)
         except cloud.SessionExpired:
             with credentials_lock(folder,exclusive=True):

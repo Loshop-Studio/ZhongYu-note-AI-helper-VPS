@@ -1,5 +1,6 @@
 import base64
 import contextlib
+import json
 import secrets
 import sys
 import tempfile
@@ -10,8 +11,8 @@ from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"app"))
 from windows_hub import Hub
 from vps.admin import AdminApp,HTTPError
-from vps import student_client as cloud, student_device as device
-from vps.settings import load_config,load_key,student_link
+from vps import personal_sync, student_client as cloud, student_device as device
+from vps.settings import atomic_json,load_config,load_key,student_link
 from vps.state import Store
 
 
@@ -45,7 +46,7 @@ class DeviceIntegration(unittest.TestCase):
                                           device="教室一体机 6",allow_http=True))
 
     def test_switch_keeps_separate_configuration_and_history(self):
-        app=AdminApp(self.root,"http://127.0.0.1")
+        app=AdminApp(self.root,"http://127.0.0.1",personal_vps=False)
         self.connect(app,"A")
         first=device.selection(self.root)
         with contextlib.closing(Store(first/"worker.sqlite3")) as store:
@@ -69,14 +70,54 @@ class DeviceIntegration(unittest.TestCase):
         self.assertTrue(student_link(first)["activated"])
         self.assertEqual(load_config(second)["provider"],"deepseek")
 
-    def test_hub_matches_existing_accounts_and_vps_login_is_independent(self):
+    def test_personal_sync_verifies_encrypted_key_and_preserves_root(self):
+        creds = dict(apiBase=cloud.SXZ, userName="A", password="fixture-password-A")
+        key = "fixture-private-model-key-published"
+        atomic_json(self.root/"zy_credentials.json", creds)
+        (self.root/"deepseek_key.txt").write_text(key, encoding="utf8")
+        with contextlib.closing(Store(self.root/"worker.sqlite3")) as store:
+            store.bind_account(creds)
+        def settings(url, body, token):
+            self.assertEqual(url, cloud.PORTAL+"settings")
+            self.assertNotIn(key, json.dumps(body))
+            self.assertNotIn(creds["password"], json.dumps(body))
+            model = {name:body[name] for name in ("model","provider","base")}
+            model.update(body["sealed"])
+            return dict(salt=body["owner"], revision=2, active=body["provider"], keys=[model])
+        personal_sync.enqueue(self.root)
+        with patch.object(cloud, "post", side_effect=settings) as remote:
+            personal_sync.publish_pending(self.root)
+            personal_sync.publish_pending(self.root)
+            self.assertEqual(remote.call_count, 1)
+        marker = (self.root/"personal-sync.json").read_text("utf8")
+        self.assertEqual(json.loads(marker)["state"], "synced")
+        self.assertNotIn(key, marker)
+        self.assertNotIn(creds["password"], marker)
+        self.assertFalse((self.root/"student-link.json").exists())
+        self.assertEqual(load_key(self.root), key)
+        conf = json.loads((self.root/"ai_config.json").read_text("utf8")) if (self.root/"ai_config.json").exists() else {}
+        atomic_json(self.root/"ai_config.json", dict(conf, poll_interval_seconds=55))
+        updated = saved("A", "kimi", 3)
+        with patch.object(cloud, "post", side_effect=[{"ok":True},{"profile":updated}]):
+            personal_sync.refresh(self.root)
+        self.assertEqual((load_config(self.root)["provider"], load_key(self.root)), ("kimi","fixture-private-model-key-Akimi"))
+        self.assertEqual(json.loads((self.root/"ai_config.json").read_text("utf8"))["poll_interval_seconds"], 55)
+        personal_sync.enqueue(self.root)
+        with patch.object(cloud, "login", side_effect=cloud.TemporaryError("temporary")):
+            personal_sync.publish_pending(self.root)
+        state = json.loads((self.root/"personal-sync.json").read_text("utf8"))
+        self.assertEqual((state["state"], state["attempts"]), ("pending", 1))
+        self.assertEqual(load_key(self.root), "fixture-private-model-key-Akimi")
+
+    def test_hub_matches_existing_accounts_and_personal_vps_rejects_enrollment(self):
         hub=Hub(self.root)
         self.connect(hub,"A");self.connect(hub,"B");self.connect(hub,"A")
         self.assertEqual(len(hub.names()),2)
         self.assertEqual({student_link(self.root/"users"/k)["credentials"]["userName"] for k in hub.names()},{"A","B"})
         public=AdminApp(self.root/"vps","https://vps.example")
         self.login.reset_mock()
-        self.connect(public,"B")
-        self.login.assert_called_once()
+        with self.assertRaisesRegex(ValueError,"个人端"):
+            self.connect(public,"B")
+        self.login.assert_not_called()
         self.assertFalse((public.data_dir/"student-active.json").exists())
-        self.assertTrue((public.data_dir/"student-vps-users.json").exists())
+        self.assertFalse((public.data_dir/"student-vps-users.json").exists())

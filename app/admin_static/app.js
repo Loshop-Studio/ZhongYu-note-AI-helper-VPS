@@ -1,6 +1,6 @@
 'use strict';
 const $ = (s) => document.querySelector(s);
-for(const parent of [document.querySelector('#login-form'),document.querySelector('.sidebar-bottom')]){
+if(location.pathname!=='/')for(const parent of [document.querySelector('#login-form'),document.querySelector('.sidebar-bottom')]){
   const link=document.createElement('a');link.href='/';link.textContent='中育账号登录 / 切换账号';
   parent.prepend(link);
 }
@@ -133,7 +133,7 @@ function connections(v){
   <select id="model-list" aria-label="选择模型 ID" hidden></select>
   <small>使用厂商的 API 密钥。获取列表不会切换模型，保存后才生效。</small></div>
   <label class="toggle full"><input type="checkbox" name="page_vision" ${c.page_vision?'checked':''}>把页面发给视觉模型识别文字、手写和图片。纯文本模型请关闭。</label>
-  </div><div class="form-actions"><button class="primary" type="submit">${cr.password_set?'保存连接':'保存并启动'}</button></div></form>
+  </div><div class="form-actions"><button class="primary" type="submit">${v.personal_sync?'保存并同步到我的中育账号':cr.password_set?'保存连接':'保存并启动'}</button></div>${personalSyncStatus(v.personal_sync)}</form>
   <section class="card settings-section"><h2>${v.tester?'永久测试版 · 开发功能已解锁':v.developer?'开发版':'分发版 · 高中知识点答疑'}</h2>
   <p>${v.developer?'可自定义提示词和次数。':'每天 10 次，北京时间零点重置。提示词固定。'} 问题与指令共用额度，超限静默跳过。</p>
   <div class="actions">${v.developer?'':'<button data-action="edition">申请开发版</button>'}${prefix?'':'<button data-action="upgrade">检查更新</button>'}
@@ -202,7 +202,7 @@ function registration(v){
 
   const r=v.registration;
   return `<label>联网昵称<input name="nickname" maxlength="32" value="${esc(state.status?.account||r.name)}" ${prefix?'readonly':''} placeholder="留空自动生成"></label>
-  <p class="serial">保存连接即向 zyadmin.spacy.top 登记中育账号、学校 API 地址、昵称、安装编号、授权状态及用量。中育密码、模型密钥和问答只在本机保存。</p>
+  <p class="serial">保存连接即向 zyadmin.spacy.top 登记中育账号、学校 API 地址、昵称、安装编号、授权状态及用量。${v.personal_sync?'学生中心验证中育账号后，加密保存本机填写的模型密钥，供同一账号在其他设备登录时使用。锡中账号通过学校 HTTP 接口验证。':'问答记录保存在本机。'}</p>
   <p class="serial">${r.device?'编号 '+r.device+' · '+(r.synced?'最近同步 '+date(r.synced):'等待联网，失败自动重试'):'首次联网成功后即可使用。可把编号发给管理员切换版本。'}</p>`;
 }
 const renderers={accounts,overview,history:historyView,sessions:sessionsView,settings:settingsView,files:filesView};
@@ -219,6 +219,11 @@ async function load(view=state.view) {
       if(!state.config.developer)for(const key of ['daily_use_limit','system_prompt','timezone'])fields[key].disabled=true;
       if(state.config.config.provider!=='deepseek'){fields.thinking.disabled=true;fields.web_search.disabled=true;}
     }$('#page-actions').innerHTML=actions();}catch(e){if(seq===state.seq)$('#content').innerHTML=empty('暂时无法读取',e.message);toast(e.message,true);}
+}
+function personalSyncStatus(sync){
+  if(!sync || !sync.state)return '';
+  const status={local:'已保存到本机',synced:'已同步到学生中心 · '+date(sync.synced),failed:'同步失败，可重新保存连接',pending:'本机已保存，等待同步到学生中心'}[sync.state]||'';
+  return '<p class="serial" role="status">'+esc(status)+(sync.message?' · '+esc(sync.message):'')+'</p>';
 }
 function showAuth(){if(studentMode){location.replace('/');return;}state.csrf='';$('#app').hidden=true;$('#auth').hidden=false;$('#modal').close();if(!activation){$('#confirm-label').hidden=true;$('#login-form input[name=confirm]').required=false;$('#login-title').textContent='登录管理后台';$('#login-description').textContent='使用管理员密码，进入你的学习工作台。';$('#password-label').textContent='管理员密码';$('#login-submit').textContent='进入管理台 →';}}
 async function enter(session){state.csrf=session.csrf;$('#auth').hidden=true;$('#app').hidden=false;const s=await api('/api/status');updateStatus(s);navigation(s);await load((!studentMode&&(s.needs_setup||s.registration_pending))?'settings':views[location.hash.slice(1)]?location.hash.slice(1):'overview');}
@@ -336,7 +341,7 @@ document.addEventListener('submit',async e=>{
       const changes={};for(const el of form.elements){if(!el.name||el.disabled)continue;changes[el.name]=el.type==='checkbox'?el.checked:el.type==='number'?Number(el.value):el.value;}
       state.config=await api('/api/config',{changes,revision:state.config.revision});toast('助手设置已保存。');await load();
     }else if(form.id==='edition-form'){await api('/api/edition',{signature:fields.signature.trim()});$('#modal').close();await load();}
-    else if(form.id==='credentials-form'){fields.page_vision=form.elements.page_vision.checked;state.config=await api('/api/credentials',{...fields,revision:state.config.revision});form.reset();toast('已保存，请在总览检查连接状态。');updateStatus(await api('/api/status'));await load();}
+    else if(form.id==='credentials-form'){fields.page_vision=form.elements.page_vision.checked;state.config=await api('/api/credentials',{...fields,sync_personal:!!state.config.personal_sync,revision:state.config.revision});form.reset();toast(state.config.personal_sync?'本机已保存，配置已进入同步队列。':'已保存，请在总览检查连接状态。');updateStatus(await api('/api/status'));await load();}
     else if(form.id==='delete-session'){
       const id=Number(form.dataset.id);
       await api('/api/sessions',{action:'delete',id,confirm:true});

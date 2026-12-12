@@ -19,6 +19,10 @@ class SessionExpired(ValueError):
     pass
 
 
+class TemporaryError(ValueError):
+    pass
+
+
 def post(url, body, token=None, timeout=22):
     headers = {"Accept":"application/json", "Content-Type":"application/json"}
     if token:
@@ -34,17 +38,24 @@ def post(url, body, token=None, timeout=22):
                 raise ValueError()
             return reply
     except HTTPError as exc:
-        message = "登录或同步请求未被接受。"
+        source = "学生中心" if url.startswith(PORTAL) else "学校登录服务"
+        message = f"{source}返回 HTTP {exc.code}，请稍后重试。"
         if url.startswith(PORTAL):
             try:
-                message = json.loads(exc.read(4096)).get("error") or message
+                payload = json.loads(exc.read(4096))
+                if isinstance(payload.get("error"), str):
+                    message = payload["error"]
+                elif exc.code == 403 and "1010" in str(payload.get("title", "")):
+                    message = "学生中心的 Cloudflare 网关拒绝了设备请求（1010），请联系部署者检查设备接口规则。"
             except (ValueError, AttributeError):
                 pass
         if token and exc.code==401:
             raise SessionExpired("本机学生登录已过期，请重新登录中育账号。") from None
+        if exc.code == 429 or exc.code >= 500:
+            raise TemporaryError(message) from None
         raise ValueError(message) from None
     except (OSError, URLError, ValueError):
-        raise ValueError("无法连接学生中心或学校，请稍后重试。") from None
+        raise TemporaryError("无法连接学生中心或学校，请稍后重试。") from None
 
 
 def login(school, username, password, machine, label, allow_http):

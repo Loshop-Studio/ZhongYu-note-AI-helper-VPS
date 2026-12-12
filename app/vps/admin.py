@@ -50,8 +50,9 @@ def valid_password(value):
 
 
 class AdminApp:
-    def __init__(self, data_dir, origin):
+    def __init__(self, data_dir, origin, *, personal_vps=None):
         import threading
+        self.personal_vps = type(self) is AdminApp if personal_vps is None else personal_vps
         self.student_lock=threading.RLock()
         self.data_dir = Path(data_dir).resolve()
         self.data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -112,7 +113,7 @@ class AdminApp:
             if reset:
                 db.execute('DELETE FROM sessions')
             self.audit(db, 'setup_link_created')
-        return self.origin + '/admin#activate=' + token
+        return self.origin + ('/#activate=' if self.personal_vps else '/admin#activate=') + token
 
     @staticmethod
     def audit(db, action):
@@ -210,7 +211,8 @@ class AdminApp:
             identity['deepseek_key_set'] = False
         with self.store() as store:
             identity['bound'] = bool(store.meta('account'))
-        return {'folder_name_request':registry.read(self.data_dir,"folder-name.json").get("name",""),'registration': registry.info(self.data_dir), 'offline': edition.offline(self.data_dir),
+        sync = registry.read(self.data_dir, "personal-sync.json") if self.personal_vps else None
+        return {'personal_sync':sync,'folder_name_request':registry.read(self.data_dir,"folder-name.json").get("name",""),'registration': registry.info(self.data_dir), 'offline': edition.offline(self.data_dir),
                 'providers': PROVIDERS, 'tester': edition.developer(self.data_dir) and edition.grant(self.data_dir).get('code','').startswith('ZYT1-'),
                 'developer': edition.developer(self.data_dir), 'config': config, 'revision': config_revision(config), 'credentials': identity}
 
@@ -432,11 +434,22 @@ class AdminApp:
         return result, []
 
     def save_credentials(self, body):
-        if student_link(self.data_dir):
+        if not self.personal_vps and student_link(self.data_dir):
             raise HTTPError(409,"此账号使用学生中心配置，请在「中育账号登录 → 设置模型」中保存。")
         try:
             with credentials_lock(self.data_dir, exclusive=True, blocking=False):
-                return self._save_credentials(body)
+                if self.personal_vps and student_link(self.data_dir):
+                    from .personal_sync import restore_local_connection
+                    restore_local_connection(self.data_dir)
+                result = self._save_credentials(body)
+                if self.personal_vps and body.get('sync_personal') is True:
+                    from .personal_sync import enqueue
+                    result['personal_sync'] = enqueue(self.data_dir)
+                elif self.personal_vps:
+                    with configuration_lock(self.data_dir):
+                        result['personal_sync'] = {'state':'local'}
+                        atomic_json(self.data_dir / 'personal-sync.json', result['personal_sync'])
+                return result
         except BlockingIOError:
             raise HTTPError(409, '正在处理任务，请暂停处理，待当前任务完成后再更新密钥。') from None
 
@@ -504,16 +517,17 @@ class AdminApp:
     def __call__(self, env, start_response):
         path=env.get("PATH_INFO","")
         if (path=="/student" or path.startswith(("/student/","/api/student/")) or
-                (self.secure and path in ("/admin","/api/auth/login","/api/auth/activate"))):
+                (self.personal_vps and (path.startswith("/me/") or path=="/admin")) or
+                (not self.personal_vps and self.secure and path in ("/admin","/api/auth/login","/api/auth/activate"))):
             start_response("410 Gone",[("Content-Type","text/plain; charset=utf-8"),("Cache-Control","no-store")])
             return ["此入口已关闭。请打开助手首页。".encode("utf8")]
-        if (path=="/" or path.startswith("/me/")) and not hasattr(self,"hub"):
+        if not self.personal_vps and (path=="/" or path.startswith("/me/")) and not hasattr(self,"hub"):
             from .student_web import serve
             return serve(self,env,start_response)
-        if self.secure and type(self) is AdminApp and path.startswith("/api/"):
+        if not self.personal_vps and self.secure and type(self) is AdminApp and path.startswith("/api/"):
             start_response("401 Unauthorized",[("Content-Type","application/json"),("Cache-Control","no-store")])
             return [b'{"error":"Sign in at /"}']
-        if (type(self) is AdminApp and not getattr(self,"workspace_child",False) and
+        if (not self.personal_vps and type(self) is AdminApp and not getattr(self,"workspace_child",False) and
                 path.startswith("/api/") and not path.startswith(("/api/auth/","/api/student/")) and
                 path!="/api/upgrade" and env.get("HTTP_HOST","").lower()==self.host):
             from .student_device import selection
@@ -531,7 +545,7 @@ class AdminApp:
                 with self.student_lock:
                     target=getattr(self,"workspace_app",None)
                     if target is None or target.data_dir!=folder:
-                        target=AdminApp(folder,self.origin)
+                        target=AdminApp(folder,self.origin,personal_vps=False)
                         target.workspace_child=True
                         target.auth_path=self.auth_path
                         self.workspace_app=target

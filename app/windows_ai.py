@@ -8,6 +8,8 @@ from waitress import create_server
 import ai_worker
 from vps.admin import AdminApp
 from vps.state import Store
+from vps.settings import has_credentials
+from vps.student_device import selection
 
 
 def main():
@@ -26,7 +28,15 @@ def main():
         formula(r"\frac{n_{\text{水}}}{n_{\text{空}}}", True)
         return ai_worker.main(["--check"])
     origin = "http://127.0.0.1:18765"
+    root = data
+    if not has_credentials(root):
+        previous = selection(root)
+        if has_credentials(previous):
+            data = previous
+    os.environ["ZY_DATA_DIR"] = str(data)
     app = AdminApp(data, origin)
+    if data != root and (root / "admin.sqlite3").is_file():
+        app.auth_path = root / "admin.sqlite3"
     if "--reset-access" in sys.argv:
         print(app.setup_link(reset=True))
         return 0
@@ -35,7 +45,9 @@ def main():
     threading.Thread(target=server.run, daemon=True).start()
     print("中育学习助手", origin, flush=True)
     if "--background" not in sys.argv:
-        webbrowser.open(origin)
+        with app.auth() as db:
+            configured = bool(app.setting(db, "password"))
+        webbrowser.open(origin if configured else app.setup_link())
     import ctypes
     ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)
     try:

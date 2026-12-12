@@ -1,7 +1,7 @@
 [Setup]
 AppId=ZhongYuNoteHub
 AppName=中育云笔记多账户管理台
-AppVersion=2.7.1
+AppVersion=2.7.2
 AppPublisher=nickfox395
 DefaultDirName={autopf}\ZhongYuHub
 UsePreviousAppDir=no

@@ -47,7 +47,7 @@ class StudentWorkspace(unittest.TestCase):
         temp=tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root=Path(temp.name)
-        self.app=AdminApp(self.root,"https://vps.example")
+        self.app=AdminApp(self.root,"https://device.example",personal_vps=False)
         self.a,self.b=Browser(self.app),Browser(self.app)
         def login(school,name,password,*args):
             if password!="fixture-password-"+name:

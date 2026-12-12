@@ -46,6 +46,22 @@ class AdminTests(Base):
         self.csrf = result['data']['csrf']
         return token
 
+    def test_personal_vps_uses_original_login_and_owner_history(self):
+        atomic_json(self.data / "student-active.json", {"folder":"other"})
+        home = self.call("/")
+        self.assertEqual(home["status"], 200)
+        self.assertIn(b'id="login-form"', home["data"])
+        for path in ("/student", "/student/", "/admin", "/me/sessions", "/api/student/connect"):
+            self.assertEqual(self.call(path)["status"], 410, path)
+        self.assertEqual(self.call("/api/sessions")["status"], 401)
+        self.login()
+        self.cookie = ""
+        login = self.call("/api/auth/login", {"password":self.password})
+        self.assertEqual(login["status"], 200)
+        self.assertEqual(self.call("/api/sessions")["data"]["total"],
+                         self.store.db.execute("SELECT count(*) FROM sessions").fetchone()[0])
+        self.assertEqual(self.call("/api/config")["data"]["personal_sync"], {})
+
     def test_delete_disables_folder_and_removes_history_without_refund(self):
         self.login()
         folders={"root":[dict(fileId=i,type=0,fileName=i) for i in ("a","b")],

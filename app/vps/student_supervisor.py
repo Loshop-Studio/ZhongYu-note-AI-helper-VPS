@@ -1,7 +1,5 @@
-"""Run exactly one selected personal workspace. A switch drains the previous child's current cycle."""
+"""Supervise the one personal worker using the installation's data directory."""
 import os
-import json
-import re
 from pathlib import Path
 import signal
 import subprocess
@@ -9,7 +7,6 @@ import sys
 import threading
 
 from .state import instance_lock
-from .student_device import selection
 
 
 def parent_stop():
@@ -33,16 +30,7 @@ def run(root):
     with instance_lock(guard):
         try:
             while not stop.is_set():
-                wanted={selection(root)}
-                enrolled=root/"student-vps-users.json"
-                if enrolled.is_file():
-                    for key in json.loads(enrolled.read_text("utf8")):
-                        if key=="original":
-                            wanted.add(root)
-                        elif re.fullmatch("[0-9a-f]{64}",key):
-                            folder=root/"student-users"/key
-                            if (folder/"student-link.json").is_file():
-                                wanted.add(folder)
+                wanted={root}
                 for folder,child in list(children.items()):
                     if folder not in wanted or child.poll() is not None:
                         child.stdin.close()
