@@ -2,6 +2,7 @@
 import hashlib
 import json
 import uuid
+from typing import NamedTuple, Optional
 from urllib.parse import urlsplit
 
 import zy_client
@@ -9,6 +10,12 @@ import zy_upload
 
 
 REPLY_PREFIXES = ("AI回复", "【电脑】")
+
+
+class PageSnapshot(NamedTuple):
+    urls: list
+    stamp: Optional[str]
+    has_inserted_image: bool = False
 
 
 def is_question(note):
@@ -92,14 +99,20 @@ class Channel:
                                ("id","pageIndex","resourceType","md5","ossImageUrl"))
                          for row in resources if not row.get("wasDeleted"))
         stamp = hashlib.sha256(json.dumps(content).encode()).hexdigest() if content else None
-        return self.resource_images(resources, limit), stamp
+        urls, inserted = self._select_images(resources, limit)
+        return PageSnapshot(urls, stamp, inserted)
 
     def images(self, note_id, limit):
         return self.resource_images(self.cli.get_resources(note_id),limit)
 
     @staticmethod
     def resource_images(resources, limit):
+        return Channel._select_images(resources, limit)[0]
+
+    @staticmethod
+    def _select_images(resources, limit):
         found = []
+        image_pages = set()
         for resource in resources:
             if resource.get("wasDeleted"):
                 continue
@@ -115,10 +128,18 @@ class Channel:
             if preview and str(resource.get("md5")).upper() in (
                     "3F5CEDB9706E1A6FC2999EEC5E116252", "538BC7AC54289E9EAA758C50A006AE59"):
                 continue
-            found.append((int(resource.get("pageIndex") or 0), not preview, url))
+            page = int(resource.get("pageIndex") or 0)
+            if str(resource.get("resourceType")) == "0":
+                image_pages.add(page)
+            found.append((page, not preview, url))
         previews = {page for page, attachment, _ in found if not attachment}
-        return list(dict.fromkeys(url for page, attachment, url in sorted(found)
-                                  if not attachment or page not in previews))[:limit]
+        # The model sees the composite preview instead of the attachment on that page.
+        selected = {}
+        for page, attachment, url in sorted(found):
+            if not attachment or page not in previews:
+                selected.setdefault(url, page)
+        urls = list(selected)[:limit]
+        return urls, any(selected[url] in image_pages for url in urls)
 
     def upload(self, paths, name, folder, created, *, delivery_key=None):
         file_id = uuid.uuid5(uuid.NAMESPACE_URL, f"zhongyu-ai:{folder}:{delivery_key or name}").hex

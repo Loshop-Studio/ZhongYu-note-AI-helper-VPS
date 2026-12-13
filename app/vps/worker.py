@@ -180,7 +180,7 @@ class Worker:
                 meta=json.loads(prev["metadata"])
                 if job["question"] in (prev["question"],meta.get("input_title")) and meta.get("snapshot"):
                     snapshot=channel.page_snapshot(job["note_id"],self.config["max_images"])
-                    if snapshot[1]==meta["snapshot"]:
+                    if snapshot.stamp==meta["snapshot"]:
                         self.store.silence_job(job["id"])
                         return
         if not self.store.reserve_use(self.day(), job["id"], self.config["daily_use_limit"]):
@@ -211,9 +211,9 @@ class Worker:
                 else:
                     query = parts[1] if search else question
                     job = self.store.begin_exchange(job, self.day(), self.config['model'])
-                    urls, stamp = [], None
+                    urls, stamp, inserted = [], None, False
                     if self.config["page_vision"]:
-                        urls,stamp = snapshot or channel.page_snapshot(job["note_id"],self.config["max_images"])
+                        urls, stamp, inserted = snapshot or channel.page_snapshot(job["note_id"],self.config["max_images"])
                     input_title=job["question"]
                     self.store.exchange_images(job['id'], urls)
                     history = self.store.history(self.day(), self.config["history_turns"], self.config["history_chars"],
@@ -227,6 +227,7 @@ class Worker:
                                  "只要能清楚读出键入的内容，即使是问候、陈述或不能回答的请求，"
                                  "也要在首行写“提问标题：”加简短名称。短句可直接用原文。"
                                  "若只有可辨认的手写或图片，首行改用“主题：”加简短名称。"
+                                 "有插图或截图时，请根据图中问题或主要内容命名，避免使用“图片”或“截图”等泛称。"
                                  "名称不超过24字，不带编号或格式，另起一行回答。"
                                  "空白页或无法辨认时不要输出标题或主题。")
                     elif naming:
@@ -241,7 +242,7 @@ class Worker:
                             if folder_title:
                                 self.store.set_meta("label:" + job["folder"], folder_title[:24])
                         if generic and label:
-                            job = dict(job, question=label, topic=True, rename_stamp=stamp if typed else None)
+                            job = dict(job, question=label, topic=True, rename_stamp=stamp if typed or inserted else None)
                     if stamp and urls:
                         metadata.update(snapshot=stamp,input_title=input_title)
             # Commit the generated answer before attempting any upload.

@@ -1,4 +1,4 @@
-"""Name a typed question once, without turning our cloud write into a new job."""
+"""Name a typed or illustrated question once without creating a new job."""
 import logging
 import re
 import unicodedata
@@ -46,7 +46,7 @@ def reconcile(store, channel, folder):
     for task in rows:
         try:
             note_id = task["note_id"]
-            _, stamp = channel.page_snapshot(note_id,1)
+            stamp = channel.page_snapshot(note_id,1).stamp
             note = next((n for n in channel.children(folder) if str(n.get("fileId"))==note_id),None)
             renamed = None
             if (note and is_question(note) and str(note.get("type"))=="12"
@@ -59,7 +59,7 @@ def reconcile(store, channel, folder):
                         store.db.execute("UPDATE note_renames SET attempts=attempts+1 WHERE job_id=?",
                                          (task["job_id"],))
                     renamed = channel.rename_question(folder,note,task["title"])
-                    if channel.page_snapshot(note_id,1)[1]!=stamp:
+                    if channel.page_snapshot(note_id,1).stamp != stamp:
                         renamed = None
             store.finish_rename(task,renamed)
         except Exception as exc:

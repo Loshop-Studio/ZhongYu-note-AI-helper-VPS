@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT / "app"))
 from vps.settings import DEFAULTS, ConfigError, atomic_json, load_config, validate
 from vps.state import Store, instance_lock, AlreadyRunning, job_key
 from vps.provider import DeepSeek, DailyLimit, ProviderError
-from vps.channel import Channel, is_question
+from vps.channel import Channel, PageSnapshot, is_question
 from vps.render import Renderer, LINES_PER_PAGE, RIGHT, LEFT
 from vps.worker import Worker
 import zy_upload
@@ -42,7 +42,7 @@ class FakeChannel:
         return "root"
 
     def page_snapshot(self,note_id,limit):
-        return self.images(note_id,limit),"stamp"
+        return PageSnapshot(self.images(note_id,limit), "stamp")
 
     def children(self, folder):
         if folder=="root":
@@ -158,7 +158,7 @@ class FolderBindingTests(Base):
         contents = {"0": self.roots, "new": [dict(fileId="inbox", type=0, fileName="学习")],
                     "inbox": [note(1)]}
         self.channel.children.side_effect = contents.__getitem__
-        self.channel.page_snapshot = Mock(return_value=([], "stamp"))
+        self.channel.page_snapshot = Mock(return_value=PageSnapshot([], "stamp"))
         self.channel.upload = Mock(return_value={"fileName": "AI回复-问题2"})
         self.assertTrue(self.worker().cycle())
         self.provider.answer.assert_not_called()

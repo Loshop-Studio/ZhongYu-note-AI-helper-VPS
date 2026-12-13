@@ -7,6 +7,7 @@ from test_vps import Base, note
 from Crypto.Signature import eddsa
 from PIL import Image
 from vps import edition
+from vps.channel import Channel, PageSnapshot
 from vps.provider import DeepSeek
 from vps.render import Renderer
 from vps.rich import fetch, H
@@ -238,6 +239,49 @@ class QuestionTitles(Base):
         self.assertEqual(self.channel.uploads[0][0], "AI回复-光为什么会折射")
         self.channel.rename_question.assert_not_called()
 
+    def test_inserted_image_uses_topic_for_note_even_when_preview_wins(self):
+        source = Channel.__new__(Channel)
+        source.cli = Mock()
+        source.cli.get_resources.return_value = [
+            dict(resourceType=2, pageIndex=0, ossImageUrl=self.channel.urls[0]),
+            dict(resourceType=0, pageIndex=0, ossImageUrl="https://example.invalid/photo.png"),
+            dict(resourceType=1, pageIndex=0, ossImageUrl="https://example.invalid/data.mdb"),
+        ]
+        self.channel.page_snapshot = source.page_snapshot
+        self.provider.answer.return_value = "主题：光路图分析\n先看入射角。"
+        self.worker().cycle()
+        self.restart()
+        self.worker().cycle()
+        self.assertEqual(self.provider.answer.call_args[0][1], self.channel.urls)
+        self.provider.answer.assert_called_once()
+        self.channel.rename_question.assert_called_once_with("inbox", self.item, "光路图分析")
+        self.assertEqual(self.item["fileName"], "光路图分析")
+        self.assertEqual([name for name, _ in self.channel.uploads], ["AI回复-光路图分析"])
+        self.assertEqual(self.store.db.execute("SELECT count(*) FROM daily_uses").fetchone()[0], 1)
+
+    def test_image_changed_before_rename_is_preserved(self):
+        self.channel.page_snapshot = Mock(side_effect=[
+            PageSnapshot(self.channel.urls, "before", True),
+            PageSnapshot(self.channel.urls, "after", True),
+        ])
+        self.provider.answer.return_value = "主题：光的反射\n说明"
+        self.worker().cycle()
+        self.channel.rename_question.assert_not_called()
+
+    def test_only_inserted_images_on_selected_pages_enable_naming(self):
+        channel = Channel.__new__(Channel)
+        channel.cli = Mock()
+        photo = dict(resourceType="0", pageIndex=1, ossImageUrl="https://example.invalid/figure.jpg")
+        preview = dict(resourceType=2, pageIndex=0, ossImageUrl=self.channel.urls[0])
+        channel.cli.get_resources.return_value = [
+            preview, photo, dict(photo, pageIndex=0, wasDeleted=True),
+            dict(photo, pageIndex=0, ossImageUrl="https://example.invalid/data.bin"),
+        ]
+        self.assertFalse(channel.page_snapshot("n", 1).has_inserted_image)
+        self.assertTrue(channel.page_snapshot("n", 2).has_inserted_image)
+        channel.cli.get_resources.return_value = [photo]
+        self.assertTrue(channel.page_snapshot("n", 1).has_inserted_image)
+
     def test_rename_once_lost_response_and_restart_then_body_edit(self):
         self.lose_ack=True
         self.worker().cycle()
@@ -252,7 +296,7 @@ class QuestionTitles(Base):
         self.worker().cycle()
         self.assertEqual(len(self.channel.uploads),1)  # metadata-only sync
         self.item["version"]=4
-        self.channel.page_snapshot=lambda *_:(self.channel.urls,"new body fingerprint")
+        self.channel.page_snapshot=lambda *_:PageSnapshot(self.channel.urls,"new body fingerprint")
         self.worker().cycle()
         self.assertEqual(len(self.channel.uploads),2)
 
@@ -275,7 +319,6 @@ class QuestionTitles(Base):
         self.channel.rename_question.assert_not_called()
 
     def test_source_index_preserves_resources_and_location(self):
-        from vps.channel import Channel
         c=Channel.__new__(Channel)
         c.cli=Mock()
         original=dict(self.item,fileUrl="original-url")
