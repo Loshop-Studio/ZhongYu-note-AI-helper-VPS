@@ -10,10 +10,11 @@ import time
 from .clock import ZoneInfo
 
 from .titles import placeholder, topic, reconcile
-from .channel import Channel, is_question
+from .channel import Channel, active_folders, is_question
 from .provider import DeepSeek, ProviderError, DailyLimit
 from .render import Renderer
-from .settings import atomic_json, load_config, load_credentials, load_key, update_config, credentials_lock, has_credentials
+from .settings import (atomic_json, config_revision, configuration_lock, credentials_lock,
+                       has_credentials, load_config, load_credentials, load_key, update_config)
 
 
 LOG = logging.getLogger("zhongyu.ai")
@@ -306,23 +307,41 @@ class Worker:
         with credentials_lock(self.data_dir):
             return self._cycle()
 
-    def apply_folder_name(self,channel,folder):
-        from .settings import configuration_lock
-        request_file=self.data_dir/"folder-name.json"
-        if not request_file.exists():return
+    def apply_folder_name(self, channel, folder):
+        request_file = self.data_dir / "folder-name.json"
+        if not request_file.exists():
+            return
         with configuration_lock(self.data_dir):
-            request=json.loads(request_file.read_text("utf8"))
-        if request["folder"]!=folder or request["parent"]!=self.config["work_dir"]:return
-        items=channel.children(request["parent"])
-        current=next((n for n in items if str(n.get("fileId"))==folder and str(n.get("type"))=="0"),None)
-        if not current:raise ValueError("找不到绑定的助手目录")
-        name=request["name"]
-        if current["fileName"]!=name:
-            name=channel.rename_folder(request["parent"],folder,current["fileName"],name)
-        if not name:raise ValueError("云端未确认文件夹改名")
-        self.update("control_subdir",name)
+            if not request_file.exists():
+                return
+            request = json.loads(request_file.read_text("utf8"))
+
+        parent = self.config["work_dir"]
+        if not folder or request["folder"] != folder or request["parent"] != parent:
+            LOG.warning("folder_rename_skipped reason=binding_changed")
+        else:
+            folders = active_folders(channel.children(parent), parent)
+            current = next((n for n in folders if str(n["fileId"]) == folder), None)
+            name = request["name"]
+            if current and current["fileName"] != name:
+                name = channel.rename_folder(parent, folder, current["fileName"], name)
+                if name is None:  # Disappeared during the final check before renaming.
+                    folders = active_folders(channel.children(parent), parent)
+            if not current or name is None:
+                LOG.warning("folder_rename_skipped reason=folder_missing")
+                # The tablet may already have recreated it under the requested name.
+                # Only use that name for lookup. Never rename the replacement.
+                names = {str(n.get("fileName", "")).strip() for n in folders}
+                name = (request["name"] if self.config["control_subdir"].strip() not in names
+                        and request["name"] in names else None)
+            if name and name != self.config["control_subdir"]:
+                self.config = update_config(self.data_dir, {"control_subdir": name},
+                                            config_revision(self.config))
+
+        # Keep requests submitted while the cloud calls were in flight.
         with configuration_lock(self.data_dir):
-            if json.loads(request_file.read_text("utf8"))==request:request_file.unlink()
+            if request_file.exists() and json.loads(request_file.read_text("utf8")) == request:
+                request_file.unlink()
 
     def _cycle(self):
         self.config = load_config(self.data_dir)
@@ -339,10 +358,11 @@ class Worker:
         renderer = self.renderer_factory(self.config)
         channel = self.channel_factory(credentials)
         self.store.bind_account(credentials)
+        self.apply_folder_name(channel, self.config["control_dir"])
         folder = channel.resolve(self.config)
         if self.config["control_dir"] != folder:
-            self.update("control_dir", folder)
-        self.apply_folder_name(channel,folder)
+            self.config = update_config(self.data_dir, {"control_dir": folder}, config_revision(self.config))
+            LOG.info("folder_binding_updated")
         items = sorted(channel.children(folder),key=lambda n:str(n.get("createTime") or ""))
         # Retire the legacy inbox without deleting any cloud notes or exchanges.
         with self.store.db as db:

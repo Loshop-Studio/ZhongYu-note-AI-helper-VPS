@@ -112,6 +112,138 @@ class Base(unittest.TestCase):
         self.store = Store(self.data / "worker.sqlite3")
 
 
+class FolderBindingTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.config.update(control_dir="old", control_subdir="AI学习助手", work_dir="0")
+        atomic_json(self.data / "ai_config.json", self.config)
+        self.request = self.data / "folder-name.json"
+        self.rename = dict(folder="old", parent="0", name="AI助手")
+        self.new = dict(fileId="new", parentId="0", type=0, fileName="AI助手", shared=False)
+        self.old = dict(self.new, fileId="old", fileName="AI学习助手")
+        self.roots = [self.new]
+        self.channel = Channel.__new__(Channel)
+        self.channel.cli = Mock()
+        self.channel.children = Mock(side_effect=lambda parent: self.roots if parent == "0" else [])
+        self.channel.rename_folder = Mock(side_effect=AssertionError("unexpected cloud rename"))
+        create = patch("zy_upload.create_folder", side_effect=AssertionError("unexpected creation"))
+        self.create = create.start()
+        self.addCleanup(create.stop)
+
+    def test_recreated_with_requested_name_rebinds_and_keeps_polling(self):
+        atomic_json(self.request, self.rename)
+        with self.assertLogs("zhongyu.ai", level="WARNING") as events:
+            self.assertTrue(self.worker().cycle())
+        self.assertIn("folder_rename_skipped", " ".join(events.output))
+        self.assertFalse(self.request.exists())
+        saved = load_config(self.data)
+        self.assertEqual((saved["control_dir"], saved["control_subdir"]), ("new", "AI助手"))
+        self.assertTrue(self.worker().cycle())
+        self.assertTrue(self.store.meta("last_poll"))
+        self.assertEqual([args[0] for args, _ in self.channel.children.call_args_list if args[0] != "0"],
+                         ["new", "new"])
+
+    def test_recreated_with_original_name_does_not_inherit_rename(self):
+        self.roots.append(dict(self.old, fileId="replacement"))
+        atomic_json(self.request, self.rename)
+        self.assertTrue(self.worker().cycle())
+        self.assertFalse(self.request.exists())
+        self.assertEqual(load_config(self.data)["control_dir"], "replacement")
+        self.channel.rename_folder.assert_not_called()
+
+    def test_after_rebinding_only_new_questions_get_a_reply_in_their_session(self):
+        self.config["ignore_existing_on_first_run"] = True
+        atomic_json(self.data / "ai_config.json", self.config)
+        atomic_json(self.request, self.rename)
+        contents = {"0": self.roots, "new": [dict(fileId="inbox", type=0, fileName="学习")],
+                    "inbox": [note(1)]}
+        self.channel.children.side_effect = contents.__getitem__
+        self.channel.page_snapshot = Mock(return_value=([], "stamp"))
+        self.channel.upload = Mock(return_value={"fileName": "AI回复-问题2"})
+        self.assertTrue(self.worker().cycle())
+        self.provider.answer.assert_not_called()
+        contents["inbox"].append(note(2))
+        self.assertTrue(self.worker().cycle())
+        self.assertTrue(self.worker().cycle())
+        self.provider.answer.assert_called_once()
+        self.channel.upload.assert_called_once()
+        self.assertEqual(self.channel.upload.call_args[0][1:3], ("AI回复-问题2", "inbox"))
+        self.assertEqual(self.store.counts(), {"done": 1, "ignored": 1})
+
+    def test_disappears_between_rename_checks(self):
+        self.roots = [self.old]
+        atomic_json(self.request, self.rename)
+
+        def disappeared(*args):
+            self.roots = [self.new]
+            return None
+
+        self.channel.rename_folder.side_effect = disappeared
+        self.assertTrue(self.worker().cycle())
+        self.assertFalse(self.request.exists())
+        self.assertEqual(load_config(self.data)["control_dir"], "new")
+
+    def test_no_replacement_respects_creation_setting_and_never_scans_root(self):
+        self.roots = []
+        atomic_json(self.request, self.rename)
+        atomic_json(self.data / "ai_config.json", dict(self.config, create_folder=False))
+        with self.assertRaisesRegex(ValueError, "不存在"):
+            self.worker().cycle()
+        self.assertFalse(self.request.exists())
+        self.create.assert_not_called()
+        self.assertIsNone(self.store.meta("last_poll"))
+        self.create.side_effect = None
+        self.create.return_value = "created"
+        self.assertEqual(self.channel.resolve(self.config), "created")
+        self.create.assert_called_once_with(self.channel.cli, "AI学习助手", "0")
+
+    def test_valid_id_wins_over_name_and_duplicate_names_fail_closed(self):
+        self.roots = [dict(self.old, fileName="手动改名"), dict(self.old, fileId="a"),
+                      dict(self.old, fileId="b")]
+        self.assertEqual(self.channel.resolve(self.config), "old")
+        self.roots.pop(0)
+        with self.assertRaisesRegex(ValueError, "重名"):
+            self.channel.resolve(self.config)
+
+    def test_inactive_folder_ids_and_names_are_ignored(self):
+        for flag in [dict(isDeleted=True), dict(wasDeleted=True), dict(isRecycleBin=True),
+                     dict(shared=True), dict(type=12), dict(parentId="elsewhere")]:
+            with self.subTest(flag=flag):
+                self.roots = [dict(self.old, **flag), dict(self.old, fileId="live")]
+                self.assertEqual(self.channel.resolve(self.config), "live")
+
+    def test_wrong_parent_request_never_selects_a_different_folder(self):
+        atomic_json(self.request, dict(self.rename, parent="other"))
+        self.roots.append(self.old)
+        self.assertTrue(self.worker().cycle())
+        self.assertFalse(self.request.exists())
+        self.assertEqual(load_config(self.data)["control_dir"], "old")
+        self.channel.rename_folder.assert_not_called()
+
+    def test_rename_network_error_preserves_request(self):
+        self.roots = [self.old]
+        atomic_json(self.request, self.rename)
+        self.channel.rename_folder.side_effect = TimeoutError()
+        with self.assertRaises(TimeoutError):
+            self.worker().cycle()
+        self.assertEqual(json.loads(self.request.read_text("utf8")), self.rename)
+
+    def test_valid_rename_does_not_remove_a_newer_request(self):
+        self.roots = [self.old]
+        atomic_json(self.request, self.rename)
+        newer = dict(self.rename, name="下次改名")
+
+        def renamed(parent, folder, old, title):
+            atomic_json(self.request, newer)
+            self.old["fileName"] = title
+            return title
+
+        self.channel.rename_folder.side_effect = renamed
+        self.assertTrue(self.worker().cycle())
+        self.assertEqual(load_config(self.data)["control_subdir"], "AI助手")
+        self.assertEqual(json.loads(self.request.read_text("utf8")), newer)
+
+
 class WorkerTests(Base):
     def test_text_answer_and_no_self_reply(self):
         self.channel.notes = [note(1)]

@@ -17,6 +17,13 @@ def is_question(note):
             and not str(note.get("fileName") or "").startswith(REPLY_PREFIXES))
 
 
+def active_folders(items, parent):
+    return [n for n in items
+            if str(n.get("type")) == "0" and str(n.get("parentId", parent)) == parent
+            and str(n.get("fileId") or "").strip() not in ("", "0", parent)
+            and not any(n.get(k) for k in ("isRecycleBin", "isDeleted", "wasDeleted", "shared"))]
+
+
 class Channel:
     def __init__(self, credentials):
         self.cli = zy_client.build_client(credentials)
@@ -32,30 +39,30 @@ class Channel:
 
     def resolve(self, config):
         folder = config["control_dir"].strip()
-        if folder:
-            if folder == "0":
-                raise ValueError("不允许使用根目录作为提问文件夹")
+        if folder == "0":
+            raise ValueError("不允许使用根目录作为提问文件夹")
+        parent = config["work_dir"]
+        # A tablet can delete and recreate a folder without changing its name.
+        folders = active_folders(self.children(parent), parent)
+        if folder and any(str(n["fileId"]) == folder for n in folders):
             return folder
         name = config["control_subdir"].strip()
-        found = [n for n in self.children(config["work_dir"]) if str(n.get("type")) == "0"
-                 and str(n.get("fileName", "")).strip() == name
-                 and not n.get("wasDeleted") and not n.get("isDeleted")
-                 and not n.get("isRecycleBin")]
+        found = [n for n in folders if str(n.get("fileName", "")).strip() == name]
         if len(found) > 1:
             raise ValueError("存在重名文件夹，请明确配置 control_dir")
         if found:
             folder = str(found[0]["fileId"])
         elif config["create_folder"]:
-            folder = str(zy_upload.create_folder(self.cli, name, config["work_dir"]))
+            folder = str(zy_upload.create_folder(self.cli, name, parent) or "").strip()
         else:
             raise ValueError("提问文件夹不存在；不会退回根目录")
-        if not folder or folder == "0":
+        if not folder or folder in ("0", parent):
             raise ValueError("无效的提问文件夹")
         return folder
 
     def rename_folder(self, parent, folder, original, title):
         items = self.children(parent)
-        row = next((n for n in items if str(n.get("fileId")) == folder), None)
+        row = next((n for n in active_folders(items, parent) if str(n["fileId"]) == folder), None)
         if not row or row.get("fileName") != original:
             return row.get('fileName') if row else None  # Retain a manual rename.
         payload = dict(parentId=parent, fileId=folder, fileName=original, type="0",
