@@ -14,17 +14,28 @@ def placeholder(value):
         r"(?:(?:新建|新|未命名|无标题)(?:云?笔记)?|云?笔记)[\d\s_():.\-]*", name))
 
 
-def topic(answer):
+def folder_placeholder(value):
+    name = unicodedata.normalize("NFKC", value).strip()
+    return bool(re.fullmatch(
+        r"(?:(?:新建|新|未命名|无标题)(?:文件夹|目录|会话|对话)?|文件夹)[\d\s_():.\-]*", name))
+
+
+def topic(answer, transcript=""):
     first, _, rest = answer.strip().partition("\n")
-    match = re.fullmatch(r"(提问标题|主题)\s*[：:]\s*(.+)", first.strip(" #*"))
-    if not match or not rest.strip():
+    match = re.fullmatch(r"(提问标题|主题)\s*[：:]\s*(.+)", first.replace("**", "").strip(" #*"))
+    if match and rest.strip():
+        answer, raw, typed = rest.strip(), match[2], match[1] == "提问标题"
+    elif not match and isinstance(transcript, str) and 0 < len(transcript.strip()) <= 24:
+        # A transcript can name a reply, but doesn't prove the page was typed.
+        raw, typed = transcript, False
+    else:
         return answer, "", False
-    title = re.sub(r'[\\/:*?"<>|#\x00-\x1f]', "", match[2].replace("/", "∕")).strip(" .‘’“”「」")
-    if (placeholder(title) or not re.search(r"[^\W\d_]", title) or len(title)>48
+    title = re.sub(r'[\\/:*?"<>|#\x00-\x1f]', "", raw.replace("/", "∕")).strip(" .‘’“”「」")
+    if (placeholder(title) or folder_placeholder(title) or not re.search(r"[^\W\d_]", title) or len(title)>48
             or title.startswith(("AI回复","【电脑】","／"))
-            or re.search(r"不清|无法辨认|无法识别|未识别|无内容|未提供|空白|未知|不改名|^无$",title)):
-        return rest.strip(), "", False
-    return rest.strip(), title, match[1]=="提问标题"
+            or re.search(r"不清|无法辨认|无法识别|未识别|无内容|未提供|空白|未知|不改名|没有问题|^无$",title)):
+        return answer, "", False
+    return answer, title, typed
 
 
 def reconcile(store, channel, folder):

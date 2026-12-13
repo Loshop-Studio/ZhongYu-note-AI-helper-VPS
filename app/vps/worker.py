@@ -9,7 +9,7 @@ import tempfile
 import time
 from .clock import ZoneInfo
 
-from .titles import placeholder, topic, reconcile
+from .titles import folder_placeholder, placeholder, topic, reconcile
 from .channel import Channel, active_folders, is_question
 from .provider import DeepSeek, ProviderError, DailyLimit
 from .render import Renderer
@@ -219,26 +219,29 @@ class Worker:
                     history = self.store.history(self.day(), self.config["history_turns"], self.config["history_chars"],
                                                  job['session_id'], job['context_epoch'], job['id'])
                     provider = self.provider()
-                    naming = child and self.store.meta("rename:" + job["folder"]) and not self.store.meta("label:" + job["folder"]) and not search
+                    naming = (child and not search and not self.store.meta("label:" + job["folder"])
+                              and folder_placeholder(self.store.meta("rename:" + job["folder"]) or ""))
                     generic = bool(urls) and placeholder(job["question"])
                     if generic:
-                        query = ("请识别笔记页面中的问题并回答。若能清楚读出用户键入的问题，"
-                                 "首行写“提问标题：”及该问题的简短名称，换行回答。"
-                                 "若只有手写或图片，首行用“主题：”。名称不超过24字，不带编号。"
-                                 "空白、没有问题或内容不清时不要输出标题或主题。")
+                        query = ("请先为笔记命名，再按系统要求回答。命名独立于能否回答。"
+                                 "只要能清楚读出键入的内容，即使是问候、陈述或不能回答的请求，"
+                                 "也要在首行写“提问标题：”加简短名称。短句可直接用原文。"
+                                 "若只有可辨认的手写或图片，首行改用“主题：”加简短名称。"
+                                 "名称不超过24字，不带编号或格式，另起一行回答。"
+                                 "空白页或无法辨认时不要输出标题或主题。")
                     elif naming:
                         query += "\n请先单独写一行“主题：”加简短的知识点名称，再换行回答。"
                     answer = provider.answer(query, urls, history, search=search)
+                    info = getattr(provider, 'last_metadata', {})
+                    metadata = dict(info) if isinstance(info, dict) else {}
                     if naming or generic:
-                        answer, label, typed = topic(answer)
+                        answer, label, typed = topic(answer, metadata.get("page_question") if generic else "")
                         if naming and (label or not placeholder(job["question"])):
                             folder_title = label or re.sub(r"[^\w ·-]", "", job["question"]).strip()
                             if folder_title:
                                 self.store.set_meta("label:" + job["folder"], folder_title[:24])
                         if generic and label:
                             job = dict(job, question=label, topic=True, rename_stamp=stamp if typed else None)
-                    info = getattr(provider, 'last_metadata', {})
-                    metadata = dict(info) if isinstance(info, dict) else {}
                     if stamp and urls:
                         metadata.update(snapshot=stamp,input_title=input_title)
             # Commit the generated answer before attempting any upload.
@@ -397,8 +400,12 @@ class Worker:
                     number = db.execute("INSERT INTO sessions(title,created) VALUES (?,?)",
                                         (children[sub][:80], time.time())).lastrowid
                     db.execute("INSERT INTO meta VALUES (?,?)", ("session:" + sub, str(number)))
-                    if not old:
-                        db.execute("INSERT INTO meta VALUES (?,?)", ("rename:" + sub, children[sub]))
+            # First-scan protection skips old notes, not future questions in that folder.
+            # Missing intent also covers sessions initialized before this fix. An empty
+            # intent denotes a completed rename and must never be armed again.
+            if (folder_placeholder(children[sub]) and self.store.meta("rename:" + sub) is None
+                    and not self.store.meta("label:" + sub)):
+                self.store.set_meta("rename:" + sub, children[sub])
             questions = sorted((n for n in notes if is_question(n)
                                 and not self.store.meta("restored-note:" + str(n["fileId"]))),
                                key=lambda n: str(n.get("updateTime") or n.get("createTime") or ""))
@@ -442,7 +449,7 @@ class Worker:
             reconcile(self.store,channel,sub)
             original = self.store.meta("rename:" + sub)
             label = self.store.meta("label:" + sub)
-            if original and label and sub != folder:
+            if original and label and sub != folder and folder_placeholder(original):
                 try:
                     actual = channel.rename_folder(folder, sub, original, label)
                     if isinstance(actual,str) and actual:

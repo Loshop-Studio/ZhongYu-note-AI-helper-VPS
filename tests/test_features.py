@@ -177,6 +177,67 @@ class QuestionTitles(Base):
             return dict(self.item)
         self.channel.rename_question=Mock(side_effect=rename)
 
+    def test_existing_default_session_gets_a_name_only_on_the_next_question(self):
+        update_config(self.data, dict(ignore_existing_on_first_run=True))
+        folder = dict(fileId="inbox", type=0, fileName="新建文件夹（2）")
+        old = dict(note(3, "新建笔记"), parentId="inbox")
+        notes = [old]
+        self.channel.children = {"root": [folder], "inbox": notes}.__getitem__
+        self.channel.rename_folder = Mock(return_value="你好")
+        self.worker().cycle()
+        # Simulate an already initialized session from the previous worker.
+        with self.store.db:
+            self.store.db.execute("DELETE FROM meta WHERE key='rename:inbox'")
+        self.restart()
+        self.worker().cycle()
+        self.channel.rename_folder.assert_not_called()
+        self.channel.rename_question.assert_not_called()
+        self.provider.answer.assert_not_called()
+        notes.append(self.item)
+        self.provider.answer.return_value = "**提问标题：** 你好\n请提出学习问题。"
+        self.worker().cycle()
+        self.restart()
+        self.worker().cycle()
+        self.assertIn("问候", self.provider.answer.call_args[0][0])
+        self.channel.rename_folder.assert_called_once_with("root", "inbox", "新建文件夹（2）", "你好")
+        self.channel.rename_question.assert_called_once_with("inbox", self.item, "你好")
+        self.assertEqual(old["fileName"], "新建笔记")
+        self.assertEqual(self.store.current_folder_session()["title"], "你好")
+        self.assertEqual([name for name, _ in self.channel.uploads], ["AI回复-你好"])
+        self.provider.answer.assert_called_once()
+
+    def test_manual_folder_name_is_preserved_even_for_a_new_session(self):
+        folders = {"root": [], "inbox": self.channel.notes}
+        self.channel.children = folders.__getitem__
+        self.channel.rename_folder = Mock()
+        self.worker().cycle()
+        folders["root"].append(dict(fileId="inbox", type=0, fileName="我整理的光学"))
+        self.worker().cycle()
+        self.channel.rename_folder.assert_not_called()
+        self.channel.rename_question.assert_called_once()
+
+    def test_blank_page_does_not_use_up_folder_naming(self):
+        folder = dict(fileId="inbox", type=0, fileName="新建文件夹")
+        notes = [dict(note(1, "新建笔记"), parentId="inbox")]
+        self.channel.children = {"root": [folder], "inbox": notes}.__getitem__
+        self.channel.rename_folder = Mock(return_value="光的折射")
+        self.provider.answer.return_value = "页面空白，请补充问题。"
+        self.worker().cycle()
+        self.channel.rename_folder.assert_not_called()
+        self.channel.rename_question.assert_not_called()
+        notes.append(self.item)
+        self.provider.answer.return_value = "提问标题：光的折射\n解释"
+        self.worker().cycle()
+        self.channel.rename_folder.assert_called_once_with("root", "inbox", "新建文件夹", "光的折射")
+        self.channel.rename_question.assert_called_once_with("inbox", self.item, "光的折射")
+
+    def test_transcript_without_typed_evidence_names_reply_only(self):
+        self.provider.answer.return_value = "折射是……"
+        self.provider.last_metadata = {"page_question": "光为什么会折射"}
+        self.worker().cycle()
+        self.assertEqual(self.channel.uploads[0][0], "AI回复-光为什么会折射")
+        self.channel.rename_question.assert_not_called()
+
     def test_rename_once_lost_response_and_restart_then_body_edit(self):
         self.lose_ack=True
         self.worker().cycle()
