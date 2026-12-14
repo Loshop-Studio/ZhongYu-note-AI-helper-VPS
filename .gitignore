@@ -58,5 +58,6 @@ artifacts/
 device.json
 device-lease.json
 registry.key
+edition.json
 devices.sqlite3*
 accounts.json
