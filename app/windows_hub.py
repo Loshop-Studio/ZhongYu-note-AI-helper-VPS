@@ -194,7 +194,7 @@ def main():
             os.read(0,1)
             stop.set()
         threading.Thread(target=watch_parent,daemon=True).start()
-        return ai_worker.main([],stop)
+        return ai_worker.main([],stop,classroom=True)
     import hub_boot
     if "--install-boot" in sys.argv:
         legacy=Path(sys.argv[sys.argv.index("--install-boot")+1])

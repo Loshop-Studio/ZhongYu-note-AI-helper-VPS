@@ -43,7 +43,7 @@ DEFAULTS = {
     "font_bold": "",
     "font_symbols": "",
     "system_prompt": edition.PROMPT,
-    "share_custom_prompt": False,
+    "share_custom_prompt": True,
 
 }
 
@@ -204,6 +204,9 @@ def load_config(data_dir):
                 raise ConfigError("未知配置字段：" + ", ".join(sorted(unknown)))
             if "daily_use_limit" not in value:
                 config["daily_use_limit"] = 6  # Historical pre-limit developer settings
+            # A legacy private prompt has no recorded choice. Preserve its visibility.
+            if "share_custom_prompt" not in value and value.get("system_prompt",edition.PROMPT)!=edition.PROMPT:
+                config["share_custom_prompt"] = False
             config.update(value)
         except (json.JSONDecodeError, UnicodeError, ValueError) as exc:
             if isinstance(exc, ConfigError):

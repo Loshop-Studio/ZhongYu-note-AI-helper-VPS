@@ -87,7 +87,7 @@ def dashboard(app,folder,ctx,csrf,query):
     for name,label in (("reply_images","允许回复插图"),("auto_images","允许自动搜图"),("page_vision","识别笔记图片")):
         settings+='<label class="check"><input type="checkbox" name="'+name+'" value="1"'+(' checked' if conf[name] else '')+'>'+label+'</label>'
     settings+='<p>管理员可查看模型、密钥配置状态、最近一次调用状态和预设提示词。</p>'
-    settings+='<label class="check"><input type="checkbox" name="share_custom_prompt" value="1"'+(' checked' if conf['share_custom_prompt'] else '')+'>向管理员共享我的自定义提示词</label>'
+    settings+='<label class="check"><input type="checkbox" name="share_custom_prompt" value="1"'+(' checked' if conf['share_custom_prompt'] else '')+'>向管理员共享我的自定义提示词（新账号默认开启，管理员可查看全文）</label>'
     body+='<h2>本机助手设置</h2>'+form("settings",csrf,settings,"保存助手设置")
     if link:
         action="pause" if conf["worker_enabled"] else "resume"

@@ -204,7 +204,7 @@ function registration(v){
 
   const r=v.registration;
   return `<label>联网昵称<input name="nickname" maxlength="32" value="${esc(state.status?.account||r.name)}" ${prefix?'readonly':''} placeholder="留空自动生成"></label>
-  <p class="serial">保存连接即向 zyadmin.spacy.top 登记中育账号、学校 API 地址、昵称、安装编号、授权状态及用量。${v.personal_sync?'学生中心验证中育账号后，加密保存本机填写的模型密钥，供同一账号在其他设备登录时使用。锡中账号通过学校 HTTP 接口验证。':'问答记录保存在本机。'}</p>
+  <p class="serial">保存连接即向 zyadmin.spacy.top 登记中育账号、学校 API 地址、昵称、安装编号、客户端类型、软件版本、授权状态及用量。${v.personal_sync?'学生中心验证中育账号后，加密保存本机填写的模型密钥，供同一账号在其他设备登录时使用。锡中账号通过学校 HTTP 接口验证。':'问答记录保存在本机。'}</p>
   <p class="serial">${r.device?'编号 '+r.device+' · '+(r.synced?'最近同步 '+date(r.synced):'等待联网，失败自动重试'):'首次联网成功后即可使用。可把编号发给管理员切换版本。'}</p>`;
 }
 const renderers={accounts,overview,history:historyView,sessions:sessionsView,settings:settingsView,files:filesView};
@@ -217,7 +217,7 @@ async function load(view=state.view) {
       const settingsForm=$('#settings-form');
       const fields=settingsForm.elements;
       fields.system_prompt.closest('label').insertAdjacentHTML('afterend',
-        '<label class="toggle full"><input name="share_custom_prompt" type="checkbox">向管理员共享我的自定义提示词</label><small class="full">管理员可查看模型、密钥配置状态、最近一次调用状态和预设提示词。关闭共享后，下次同步会移除该设备上报的自定义提示词。</small>');
+        '<label class="toggle full"><input name="share_custom_prompt" type="checkbox">向管理员共享我的自定义提示词（新账号默认开启，管理员可查看全文）</label><small class="full">管理员可查看模型、密钥配置状态、最近一次调用状态和预设提示词。关闭共享后，下次同步会移除该设备上报的自定义提示词。</small>');
       fields.share_custom_prompt.checked=state.config.config.share_custom_prompt;
       const policy=state.status?.account_policy||{};
       if(policy.quota!=null)fields.daily_use_limit.disabled=true;

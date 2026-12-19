@@ -119,7 +119,13 @@ def runtime_info(data):
     return info
 
 
-def sync(data):
+def client_type(classroom=False):
+    if classroom:
+        return "classroom"
+    return "windows" if os.name=="nt" else "vps"
+
+
+def sync(data, classroom=False):
     from .provider import NoRedirect
     from .admin import AdminApp
     from .upgrade import VERSION
@@ -145,21 +151,59 @@ def sync(data):
         payload["runtime"].update(prompt=None, source="private")
         raw = json.dumps(payload, ensure_ascii=False).encode()
     request=Request(URL,raw,headers={"Content-Type":"application/json",
-                     "User-Agent":"ZhongYuNoteAI/"+VERSION,"X-ZY-Device":reg["secret"]})
+                     "User-Agent":"ZhongYuNoteAI/"+VERSION,"X-ZY-Device":reg["secret"],
+                     "X-ZY-Client-Type":client_type(classroom)})
     with build_opener(NoRedirect()).open(request,timeout=12) as res:
         lease=json.loads(res.read(100000))
     if not verified(data,lease) or lease["expires"]<=time.time():
         raise ValueError("登记响应无效")
+    if read(data,"device.json").get("secret")!=reg["secret"]:
+        return
     atomic_json(Path(data)/"device-lease.json",lease)
     if not old or old.get("revision")!=lease.get("revision") or old["dev"]!=lease["dev"]:
         (Path(data)/"wake.request").touch()
+        return True
+    return False
 
 
-def pulse(data,stop):
+def wait_policy(data, stop, deadline):
+    from .provider import NoRedirect
+    reg=read(data,"device.json")
+    lease=verified(data)
+    if not reg.get("account") or not lease:
+        stop.wait(5 if not reg else 60)
+        return
+    raw=json.dumps({"revision":lease.get("revision",0)}).encode()
+    req=Request(URL.rsplit("/",1)[0]+"/device-policy",raw,
+                headers={"Content-Type":"application/json","X-ZY-Device":reg["secret"]})
+    while not stop.is_set():
+        remaining=deadline-time.monotonic()
+        if remaining<10:
+            stop.wait(max(0,remaining))
+            return
+        try:
+            with build_opener(NoRedirect()).open(req,timeout=32) as res:
+                result=json.loads(res.read(1024))
+            if result.get("changed") is True:
+                return
+            if result.get("busy"):
+                stop.wait(4)
+            elif result.get("changed") is not False:
+                raise ValueError()
+        except Exception:
+            # Older servers and networks blocking long polls retain periodic sync.
+            stop.wait(max(0,deadline-time.monotonic()))
+            return
+
+
+def pulse(data,stop,classroom=False):
     import logging
     while not stop.is_set():
         try:
-            sync(data)
+            if sync(data,classroom):
+                # Confirm the signed revision and report the newly effective settings.
+                sync(data,classroom)
+            wait_policy(data,stop,time.monotonic()+60)
         except Exception as exc:
             logging.warning("device_sync_failed %s",type(exc).__name__)
-        stop.wait(60 if (Path(data)/"device.json").exists() else 5)
+            stop.wait(60 if (Path(data)/"device.json").exists() else 5)

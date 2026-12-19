@@ -9,6 +9,24 @@ from vps.settings import load_config,update_config,atomic_json
 
 
 class ReportTests(unittest.TestCase):
+    def test_prompt_default_and_existing_choice(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(edition,'developer',return_value=True):
+            folder=Path(d)
+            self.assertTrue(load_config(folder)["share_custom_prompt"])
+            update_config(folder,{"system_prompt":"new"})
+            self.assertEqual(registry.runtime_info(folder)["prompt"],"new")
+            update_config(folder,{"share_custom_prompt":False})
+            self.assertIsNone(registry.runtime_info(folder)["prompt"])
+            update_config(folder,{"system_prompt":"changed"})
+            self.assertFalse(load_config(folder)["share_custom_prompt"])
+
+    def test_client_type_distinguishes_worker_modes(self):
+        with patch.object(registry.os, "name", "nt"):
+            self.assertEqual(registry.client_type(), "windows")
+            self.assertEqual(registry.client_type(True), "classroom")
+        with patch.object(registry.os, "name", "posix"):
+            self.assertEqual(registry.client_type(), "vps")
+
     def test_runtime_has_no_key_or_endpoint_and_respects_prompt_setting(self):
         with tempfile.TemporaryDirectory() as d, patch.object(edition,'developer',return_value=True):
             folder=Path(d)

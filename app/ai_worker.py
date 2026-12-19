@@ -62,7 +62,7 @@ def clean_scratch(data_dir):
             shutil.rmtree(path)
 
 
-def main(argv=None, parent_stop=None):
+def main(argv=None, parent_stop=None, *, classroom=False):
     import sys
     if "--cloud-archive" in (argv if argv is not None else sys.argv):
         from vps.account_archive import dispatch
@@ -156,7 +156,7 @@ def main(argv=None, parent_stop=None):
             try:
                 worker = Worker(data_dir, store, stop)
                 from vps import registry, edition
-                threading.Thread(target=registry.pulse,args=(data_dir,stop),daemon=True).start()
+                threading.Thread(target=registry.pulse,args=(data_dir,stop,classroom),daemon=True).start()
                 from vps.student_device import presence
                 reporter=threading.Thread(target=presence,args=(data_dir,stop),daemon=True)
                 if not args.once:
