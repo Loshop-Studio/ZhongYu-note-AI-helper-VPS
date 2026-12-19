@@ -43,7 +43,7 @@ function phaseLabel(s) {
 }
 function updateStatus(s) { state.status=s;const [label,kind]=phaseLabel(s);$('#global-status').textContent=label;$('#global-status').className='pill '+kind; }
 function actions() {
-  if(['accounts'].includes(state.view))return '<button data-action="refresh-users">刷新</button>';
+  if(['accounts'].includes(state.view))return '<button data-action="hub-update">检查更新</button><button data-action="refresh-users">刷新</button>';
   if(state.view==='overview')return `<button data-action="poll">↻ 立即检查</button><button class="primary" data-action="toggle-worker">${state.status?.enabled===false?'恢复处理':'暂停处理'}</button>`;
   if(state.view==='files')return '<button class="primary" data-action="backup">＋ 立即备份</button>';
   return '';
@@ -167,7 +167,7 @@ const prefix = studentMode?'/me':location.pathname.match(/^\/u\/[0-9a-f]{32}/)?.
 function navigation(s){
   const nav=$('aside nav');
   if(s.hub){
-    views.accounts=['本机账号','一体机','账号管理','各账号独立连接模型、保存历史和计算额度。'];
+    views.accounts=['本机账号','一体机','账号管理','教室一体机 '+s.version+' · '+s.platform+' · 已同步账号跨设备共享额度。'];
     nav.innerHTML='<button class="nav" data-view="accounts">本机账号</button><button class="nav" data-action="password">管理员密码</button>';
   }
   if(s.account && !$('#account-name')){
@@ -186,6 +186,20 @@ function archivePanel(archives,multi){
   ${archives.files.map(name=>`<p class="actions"><a download href="${prefix}/api/files/archives/${encodeURIComponent(name)}">${esc(name)}</a><button data-action="${restoreAction}" data-title="${esc(name)}" ${archives.busy?'disabled':''}>${restoreLabel}</button></p>`).join('')}
   <form id="restore-hub" data-mode="${multi?'restore':'rebuild'}" class="actions"><label>${multi?'整机备份 ZIP':'完整备份 ZIP、会话 ZIP 或 conversation.json'}<input type="file" name="file" required accept="${multi?'.zip':'.zip,.json'}"></label><button ${archives.busy?'disabled':''}>${restoreLabel}</button></form>
   ${multi?'':'<p class="section-help">完整备份按原名重建目录和原始笔记。普通会话包按问答文字重新排页。平板同步后可见，之后可在恢复的会话文件夹中新建问题。</p>'}</section>`;
+}
+async function hubUpdate(button){
+  const initial=button.textContent;
+  try{
+    button.textContent='正在检查…';
+    const info=await api('/api/upgrade',{});
+    if(info.latest===info.current)return toast('一体机 '+info.current+' 已是最新版。');
+    if(!confirm('一体机 '+info.platform+' · '+info.current+' → '+info.latest+'\\n下载并验证安装包？请在本机打开安装包，确认 Windows 管理员提示。覆盖安装保留所有账号与历史，安装时会短暂暂停助手。'))return;
+    button.textContent='正在下载并验证…';
+    const result=await api('/api/upgrade',{target:info.latest});
+    if(!state.status?.hub)return;
+    openModal('一体机更新已验证', '<p>版本 '+esc(result.latest)+' · '+esc(result.platform)+'</p><p>请在浏览器下载列表打开安装包，按 Windows 提示完成覆盖安装。安装完成后刷新本页确认版本。</p><p><a id="hub-installer" class="primary" download href="'+esc(result.download)+'">重新下载安装包</a></p><p class="serial">SHA-256 '+esc(result.sha256)+'</p>');
+    $('#hub-installer').click();
+  }finally{button.textContent=initial;}
 }
 async function accounts(){
   const [{rows},archives]=await Promise.all([api('/api/accounts',{}),api('/api/archives',{})]);
@@ -267,7 +281,8 @@ document.addEventListener('click',async e=>{
   const button=e.target.closest('button[data-action]');if(!button)return;const {action,id,kind,page,title}=button.dataset;
   button.disabled=true;
   try{
-    if(action==='models')await getModels();
+    if(action==='hub-update')await hubUpdate(button);
+    else if(action==='models')await getModels();
     else if(['edition','upgrade','purple','white'].includes(action))await extras(action);
     else if(action==='detail')await detail(id);
     else if(['rename','clear-context','password'].includes(action))editDialog(action,id,title);

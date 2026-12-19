@@ -46,6 +46,62 @@ class AdminTests(Base):
         self.csrf = result['data']['csrf']
         return token
 
+    def test_hub_release_signature_and_architecture(self):
+        from vps import hub_update as updater
+        import hashlib
+        from Crypto.PublicKey import ECC
+        from Crypto.Signature import eddsa
+        key=ECC.generate(curve="Ed25519")
+        blob=b"hub test installer"
+        tag="v9.10.11"
+        name=updater.INSTALLER
+        message=f"zhongyu-hub:{name}:{tag}:{hashlib.sha256(blob).hexdigest()}".encode()
+        signature=eddsa.new(key,"rfc8032").sign(message).hex().encode()
+        assets=[dict(name=n,state="uploaded") for n in (name,name+".sig")]
+        release=json.dumps(dict(tag_name=tag,assets=assets)).encode()
+        with patch.object(updater,"PUBLIC",key.public_key().export_key(format="raw").hex()),patch.object(updater,"fetch") as fetch:
+            fetch.side_effect=[OSError(),release,signature,blob]
+            result=updater.prepare(self.data,dict(target=tag))
+            self.assertIn("Loshop-Studio",fetch.call_args_list[1].args[0])
+            self.assertEqual(updater.download(self.data,result["download"].split("/")[-1])[0].read_bytes(),blob)
+            fetch.side_effect=[signature,b"changed"]*2
+            with self.assertRaises(updater.ConfigError):updater.verified_setup(tag)
+            with patch.object(updater,"INSTALLER","ZhongYuAI-Setup-x64.exe"):
+                fetch.side_effect=[signature,blob]*2
+                with self.assertRaises(updater.ConfigError):updater.verified_setup(tag)
+            fetch.side_effect=[json.dumps(dict(tag_name=updater.VERSION)).encode()]
+            self.assertEqual(updater.prepare(self.data,{})["latest"],updater.VERSION)
+            with self.assertRaises(updater.ConfigError):updater.verified_setup(updater.VERSION)
+            with self.assertRaises(updater.ConfigError):updater.download(self.data,"../ai_config.json")
+
+    def test_hub_update_authentication_and_download(self):
+        from windows_hub import Hub
+        from vps import hub_update
+        self.app=Hub(self.data,"http://127.0.0.1:8080")
+        with patch.object(hub_update,"latest",return_value="v3.0.0") as check:
+            self.assertEqual(self.call("/api/upgrade",{})["status"],401)
+            self.login()
+            self.assertEqual(self.call("/api/upgrade",{},csrf="wrong")["status"],403)
+            self.assertEqual(self.call("/me/api/upgrade",{})["status"],401)
+            check.assert_not_called()
+            self.assertEqual(self.call("/api/upgrade",{})["data"]["latest"],"v3.0.0")
+            self.assertEqual(self.call("/api/upgrade",{"target":"v2.0.0"})["status"],400)
+            self.app.archives.state["busy"]=True
+            self.assertEqual(self.call("/api/upgrade",{"target":"v3.0.0"})["status"],409)
+            self.app.archives.state["busy"]=False
+            import hashlib
+            blob=b"installer fixture"
+            with patch.object(hub_update,"verified_setup",return_value=(blob,hashlib.sha256(blob).hexdigest())):
+                result=self.call("/api/upgrade",{"target":"v3.0.0"})
+            url=result["data"]["download"]
+            file=self.call(url)
+            self.assertEqual(file["data"],blob)
+            self.assertIn("ZhongYuHub-Setup",file["headers"]["Content-Disposition"])
+            (self.data/"updates"/url.split("/")[-1]).write_bytes(b"changed")
+            self.assertEqual(self.call(url)["status"],400)
+            self.cookie=""
+            self.assertEqual(self.call(url)["status"],401)
+
     def test_personal_vps_uses_original_login_and_owner_history(self):
         atomic_json(self.data / "student-active.json", {"folder":"other"})
         home = self.call("/")

@@ -11,7 +11,7 @@ import subprocess
 import webbrowser
 from waitress import create_server
 import ai_worker
-from vps import admin, registry, edition
+from vps import admin, registry, edition, hub_update
 from vps.admin import AdminApp, HTTPError
 from vps.settings import load_config, update_config, atomic_json, credentials_lock, has_credentials, load_credentials
 from vps.state import Store, instance_lock
@@ -32,7 +32,7 @@ class Account(AdminApp):
 
     def mutate(self,path,body,session):
         if path=="/api/upgrade":
-            raise HTTPError(400,"请用多账户安装包覆盖升级。")
+            raise HTTPError(400,"请在一体机管理台的「本机账号」页检查更新。")
         with self.hub.lock:
             if self.hub.names()[self.data_dir.name]["archived"]:
                 raise HTTPError(409,"账号已归档")
@@ -75,11 +75,15 @@ class Hub(AdminApp):
             return self.accounts[key]
 
     def status(self):
-        return {"hub":True}
+        return {"hub":True,"version":hub_update.VERSION,"platform":hub_update.TARGET}
 
     def mutate(self,path,body,session):
         if path.startswith("/api/auth/"):
             return super().mutate(path,body,session)
+        if path=="/api/upgrade":
+            if "target" in body and self.archives.state["busy"]:
+                raise HTTPError(409,"正在备份或恢复，请完成后再更新。")
+            return hub_update.prepare(self.data_dir,body),[]
         if path=="/api/archive-upload":return self.archives.upload(body,session),[]
         if path=="/api/archives":
             if not body.get("action"):return self.archives.list(),[]
@@ -135,6 +139,8 @@ class Hub(AdminApp):
             return dict(rows=rows,id=key),[]
 
     def download(self,path):
+        if path.startswith("/api/files/updates/"):
+            return hub_update.download(self.data_dir,path[len("/api/files/updates/"):])
         prefix="/api/files/archives/"
         if path.startswith(prefix):
             name=self.archives.valid(path[len(prefix):])
@@ -157,7 +163,7 @@ class Hub(AdminApp):
             if m[2].startswith("/api/auth/"):
                 return super().__call__(env,start_response)
             return self.account(m[1])(env,start_response)
-        if path in ("/","/admin","/app.js","/app.css","/student","/workspace.js","/workspace.css","/api/status","/api/accounts","/api/archives","/api/archive-upload") or path.startswith(("/student/","/api/auth/","/api/files/archives/","/api/student/","/me/")):
+        if path in ("/","/admin","/app.js","/app.css","/student","/workspace.js","/workspace.css","/api/status","/api/upgrade","/api/accounts","/api/archives","/api/archive-upload") or path.startswith(("/student/","/api/auth/","/api/files/archives/","/api/files/updates/","/api/student/","/me/")):
             return super().__call__(env,start_response)
         start_response("404 Not Found",[("Content-Type","application/json")])
         return [b'{"error":"Account unavailable"}']
