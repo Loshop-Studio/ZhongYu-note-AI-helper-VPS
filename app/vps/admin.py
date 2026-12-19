@@ -218,8 +218,10 @@ class AdminApp:
 
     def status(self):
         config = load_config(self.data_dir)
+        from . import account_usage
+        balance=account_usage.cached(self.data_dir)
         with self.store() as store:
-            return {'account_policy': registry.policy(self.data_dir),
+            return {'shared_usage':bool(balance),'account_policy': registry.policy(self.data_dir),
                     'registration_pending': not (edition.offline(self.data_dir) or registry.verified(self.data_dir)),
                     'needs_setup': not has_credentials(self.data_dir), 'enabled': config['worker_enabled'], 'phase': store.meta('worker_phase', 'unknown'),
                     'last_poll': store.meta('last_poll'), 'last_started': store.meta('cycle_started'),
@@ -230,8 +232,8 @@ class AdminApp:
                     'daily_requests': [dict(r) for r in store.db.execute('SELECT * FROM budget ORDER BY day DESC LIMIT 14')],
                     'model': config['model'], 'poll_seconds': config['poll_interval_seconds'],
                     'request_limit': config['max_ai_requests_per_day'], 'timezone': config['timezone'],
-                    'daily_use_limit': config['daily_use_limit'],
-                    'daily_uses': store.db.execute(
+                    'daily_use_limit': balance.get('limit',config['daily_use_limit']),
+                    'daily_uses': balance['used'] if balance else store.db.execute(
                         'SELECT count(*) FROM daily_uses WHERE day=?',
                         (dt.datetime.now(ZoneInfo(config['timezone'])).date().isoformat(),)).fetchone()[0],
                     'database_bytes': (self.data_dir / 'worker.sqlite3').stat().st_size,
@@ -443,10 +445,31 @@ class AdminApp:
                 if self.personal_vps and student_link(self.data_dir):
                     from .personal_sync import restore_local_connection
                     restore_local_connection(self.data_dir)
+                sync=self.personal_vps and body.get("sync_personal") is True
+                blank=not str(body.get("deepseek_key","")).strip()
+                current=load_config(self.data_dir)
+                preserve=blank and all(body.get(k,current[k])==current[k] for k in ("provider","model","deepseek_base_url"))
+                downloaded=None
+                if sync and blank and not has_credentials(self.data_dir):
+                    from .personal_sync import download
+                    if body.get("revision")!=config_revision(current):
+                        raise HTTPError(409,"配置已变化，请刷新后再保存。")
+                    creds={k:body.get(k,"") for k in ("apiBase","userName","password")}
+                    if not all(isinstance(v,str) and v.strip() for v in creds.values()):
+                        raise HTTPError(400,"请填写中育 API、账号和密码")
+                    validate_url(creds["apiBase"],"中育 API")
+                    downloaded,model,key=download(self.data_dir,creds)
+                    body=dict(body,provider=model["provider"],model=model["model"],deepseek_base_url=model["base"],deepseek_key=key)
                 result = self._save_credentials(body)
-                if self.personal_vps and body.get('sync_personal') is True:
+                if downloaded:
+                    with configuration_lock(self.data_dir):
+                        atomic_json(self.data_dir/"personal-device.json",downloaded)
+                        state=dict(state="synced",synced=int(time.time()),revision=downloaded["revision"])
+                        atomic_json(self.data_dir/"personal-sync.json",state)
+                        result["personal_sync"]=state
+                elif sync:
                     from .personal_sync import enqueue
-                    result['personal_sync'] = enqueue(self.data_dir)
+                    result['personal_sync'] = enqueue(self.data_dir,prefer_cloud=preserve)
                 elif self.personal_vps:
                     with configuration_lock(self.data_dir):
                         result['personal_sync'] = {'state':'local'}

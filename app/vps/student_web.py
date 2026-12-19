@@ -63,7 +63,7 @@ def model_form(folder,ctx,csrf,query):
     fields=(hidden("provider",kind)+hidden("revision",link["revision"] if link and not ctx.get("problem") else ctx["revision"])+
             field("模型 API 地址","base",base,extra='required')+field("模型 ID","model",model,extra='required maxlength="256"')+
             field("API Key","key",kind="password",extra='maxlength="1024" autocomplete="off"')+
-            '<p>同一厂商和地址可留空沿用已保存的密钥。</p>')
+            '<p>同一厂商和地址可留空沿用已保存的密钥。更新后将加密同步到此账号的其他设备。</p>')
     if kind == "minimax":
         from .catalog import MINIMAX_HINT
         fields += "<p>"+esc(MINIMAX_HINT)+"</p>"
@@ -77,10 +77,17 @@ def dashboard(app,folder,ctx,csrf,query):
     body='<p>'+status+'</p><nav><a href="/me/sessions">我的会话</a> · <a href="/me/history">问答历史</a> · <a href="/me/console#files">备份与导出</a></nav>'
     if not ctx.get("provider") and not link and device.matches(folder,ctx["school"],ctx["name"]):
         body+='<p>已找到本机旧版配置和历史。</p>'+form("migrate",csrf,"","将本机此账号的模型和密钥加密同步到学生中心")
+    from . import account_usage
+    usage=account_usage.cached(folder)
+    if usage:
+        body+='<p>账号今日已用 %d / %d 次，全部设备共享，北京时间零点重置。</p>'%(usage["used"],usage["limit"])
     body+=model_form(folder,ctx,csrf,query)
     settings=hidden("revision",config_revision(conf))+field("检查间隔（秒）","poll",conf["poll_interval_seconds"],"number",'min="15" max="3600" required')
     if edition.developer(folder):
-        settings+=field("每日使用上限","limit",conf["daily_use_limit"],"number",'min="1" max="10000" required')
+        if usage:
+            settings+='<p>账号每日上限由<a href="https://zyai.spacy.top/">学生中心</a>统一管理。</p>'
+        else:
+            settings+=field("每日使用上限","limit",conf["daily_use_limit"],"number",'min="1" max="10000" required')
         settings+='<label>回答风格与系统提示词<textarea name="prompt" rows="5" maxlength="12000">'+esc(conf["system_prompt"])+'</textarea></label>'
     else:
         settings+='<p>每日使用上限：'+esc(conf["daily_use_limit"])+' 次</p>'
@@ -252,8 +259,8 @@ def serve(app,env,start):
                 elif path=="/me/settings":
                     changes=dict(poll_interval_seconds=int(data["poll"]),share_custom_prompt=data.get("share_custom_prompt")=="1")
                     changes.update({k:data.get(k)=="1" for k in ("reply_images","auto_images","page_vision")})
-                    if "limit" in data or "prompt" in data:
-                        changes.update(daily_use_limit=int(data["limit"]),system_prompt=data["prompt"])
+                    if "limit" in data:changes["daily_use_limit"]=int(data["limit"])
+                    if "prompt" in data:changes["system_prompt"]=data["prompt"]
                     update_config(folder,changes,data["revision"])
                 elif path=="/me/session":
                     if data.get("action") not in ("rename","clear","delete"):

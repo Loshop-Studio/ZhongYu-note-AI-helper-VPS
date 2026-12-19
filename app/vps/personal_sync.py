@@ -51,14 +51,14 @@ def write_local_model(folder, model, key):
     atomic_json(config_path, conf)
 
 
-def enqueue(folder):
-    state = dict(request=secrets.token_hex(16), state="pending", attempts=0)
+def enqueue(folder,prefer_cloud=False):
+    state = dict(request=secrets.token_hex(16), state="pending", attempts=0,prefer_cloud=prefer_cloud)
     with configuration_lock(folder):
         atomic_json(folder / "personal-sync.json", state)
     return state
 
 
-def publish(folder, creds, fields):
+def authenticate(folder, creds):
     label = ("Windows 个人端" if os.name == "nt" else "VPS") + " · " + socket.gethostname()
     response = cloud.login(creds["apiBase"], creds["userName"], creds["password"],
                            machine(folder), label[:64], True)
@@ -66,7 +66,22 @@ def publish(folder, creds, fields):
     if (not profile.get("verified") or profile["username"].casefold() != creds["userName"].casefold()
             or school_origin(profile["school"]) != school_origin(creds["apiBase"])):
         raise ValueError("学生中心确认的学校或账号与本机不一致。")
-    saved = cloud.save_model(profile, creds["password"], response["token"], fields)
+    return profile,response["token"],label[:64]
+
+
+def download(folder,creds):
+    profile,token,label=authenticate(folder,creds)
+    link=cloud.binding(profile,creds["password"],token,label)
+    return {k:link[k] for k in ("token","salt","revision","label")},link["model"],cloud.model_key(link)
+
+
+def publish(folder, creds, fields,prefer_cloud=False):
+    profile,token,label=authenticate(folder,creds)
+    if prefer_cloud and profile["active"]:
+        link=cloud.binding(profile,creds["password"],token,label)
+        return dict(token=token,salt=profile["salt"],revision=profile["revision"],label=label,
+                    incoming=(link["model"],cloud.model_key(link)))
+    saved = cloud.save_model(profile, creds["password"], token, fields)
     item = next((v for v in saved["keys"] if v["provider"] == fields["provider"]), None)
     url = urlsplit(fields["base"])
     expected_base = url._replace(netloc=url.netloc.lower(), path=url.path.rstrip("/")).geturl()
@@ -74,7 +89,7 @@ def publish(folder, creds, fields):
             or item["model"] != fields["model"] or item["base"] != expected_base
             or cloud.model_key(dict(credentials=creds, model=item, salt=saved["salt"])) != fields["key"]):
         raise ValueError("学生中心回读的模型配置与本机不一致。")
-    return dict(token=response["token"], salt=saved["salt"], revision=saved["revision"], label=label[:64])
+    return dict(token=token, salt=saved["salt"], revision=saved["revision"], label=label[:64])
 
 
 def publish_pending(folder):
@@ -93,7 +108,7 @@ def publish_pending(folder):
             conf = load_config(folder)
             fields = dict(provider=conf["provider"], model=conf["model"], base=conf["deepseek_base_url"],
                           key=load_key(folder, allow_environment=False))
-        device = publish(folder, creds, fields)
+        device = publish(folder, creds, fields,state.get("prefer_cloud",False))
         state.update(state="synced", synced=int(time.time()), revision=device["revision"], message="")
     except (ValueError, OSError) as exc:
         attempts = state["attempts"] + 1
@@ -101,10 +116,14 @@ def publish_pending(folder):
         state.update(state="pending" if retry else "failed", attempts=attempts,
                      next=int(time.time()) + min(3600, 60 * 2**(attempts-1)),
                      message=str(exc) if isinstance(exc, ValueError) else "本机未能读取已保存的连接。")
-    with configuration_lock(folder):
+    with credentials_lock(folder,exclusive=True), configuration_lock(folder):
         if registry.read(folder, "personal-sync.json").get("request") == state["request"]:
             if state["state"] == "synced":
+                incoming=device.pop("incoming",None)
+                if incoming:
+                    write_local_model(folder,*incoming)
                 atomic_json(folder / "personal-device.json", device)
+                (folder / "wake.request").touch()
             atomic_json(folder / "personal-sync.json", state)
 
 

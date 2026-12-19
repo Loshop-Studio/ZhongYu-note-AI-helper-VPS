@@ -240,7 +240,7 @@ def heartbeat(folder):
 
 def presence(folder,stop):
     import logging
-    next_personal = 0
+    next_personal = next_usage = 0
     while not stop.is_set():
         previous=student_link(folder)
         try:
@@ -249,8 +249,14 @@ def presence(folder,stop):
                 publish_pending(folder)
                 if time.monotonic() >= next_personal:
                     refresh(folder)
-                    next_personal = time.monotonic() + 60
+                    next_personal = time.monotonic() + 20
             heartbeat(folder)
+            if time.monotonic()>=next_usage:
+                from . import account_usage
+                next_usage=time.monotonic()+30
+                link=account_usage.binding(folder)
+                if link.get("activated") and not link.get("needs_login"):
+                    account_usage.sync(folder)
         except cloud.SessionExpired:
             with configuration_lock(folder):
                 current=student_link(folder)
@@ -261,7 +267,7 @@ def presence(folder,stop):
             pass
         except Exception as exc:
             logging.warning("student_sync_failed %s",type(exc).__name__)
-        stop.wait(60 if (folder/"student-link.json").exists() else 3)
+        stop.wait(20 if (folder/"student-link.json").exists() else 3)
     link=student_link(folder)
     if link:
         try:

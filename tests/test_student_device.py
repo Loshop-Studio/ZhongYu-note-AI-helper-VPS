@@ -70,6 +70,56 @@ class DeviceIntegration(unittest.TestCase):
         self.assertTrue(student_link(first)["activated"])
         self.assertEqual(load_config(second)["provider"],"deepseek")
 
+    def test_fresh_personal_download_and_blank_key_does_not_publish_old_value(self):
+        from vps.settings import config_revision
+        app=AdminApp(self.root,"http://127.0.0.1")
+        Store(self.root/"worker.sqlite3").close()
+        creds=dict(apiBase=cloud.SXZ,userName="A",password="fixture-password-A",sync_personal=True,
+                   revision=config_revision(load_config(self.root)),deepseek_key="")
+        result=app.save_credentials(creds)
+        self.assertEqual(result["personal_sync"]["state"],"synced")
+        self.assertEqual(load_key(self.root),"fixture-private-model-key-Adeepseek")
+        self.assertNotIn("fixture-private",str(result))
+        creds["revision"]=config_revision(load_config(self.root))
+        app.save_credentials(creds)
+        self.login.side_effect=None
+        self.login.return_value=dict(profile=saved("A","kimi",3),token="fresh")
+        with patch.object(cloud,"save_model") as write:
+            personal_sync.publish_pending(self.root)
+            write.assert_not_called()
+        self.assertEqual(load_key(self.root),"fixture-private-model-key-Akimi")
+        self.assertNotIn("fixture-private",(self.root/"personal-device.json").read_text("utf8"))
+
+    def test_shared_quota_fails_closed_and_migrates_legacy_uses(self):
+        from vps import account_usage
+        from vps.worker import Worker
+        from threading import Event
+        hub=Hub(self.root)
+        self.connect(hub,"A")
+        folder=self.root/"users"/next(iter(hub.names()))
+        link=student_link(folder)
+        atomic_json(folder/"student-link.json",dict(link,activated=True))
+        seen=[]
+        def sync(url,body,token,timeout):
+            self.assertEqual(url,cloud.PORTAL+"usage")
+            self.assertEqual(token,link["token"])
+            self.assertNotIn("fixture",json.dumps(body))
+            seen.append(body)
+            return dict(used=5,limit=5,day=account_usage.day(),decision="allow" if body.get("job")==account_usage.fingerprint("job") else "full")
+        with contextlib.closing(Store(folder/"worker.sqlite3")) as store:
+            store.reserve_use(account_usage.day(),"legacy",10)
+            worker=Worker(folder,store,Event())
+            with patch.object(cloud,"post",side_effect=sync):
+                self.assertTrue(worker.admit("job"))
+                self.assertTrue(worker.admit("job",delivery=True))
+                self.assertFalse(worker.admit("other"))
+                self.assertEqual(seen[0]["previous"],[account_usage.fingerprint("legacy")])
+                self.assertEqual(len(seen),3)
+                self.assertEqual(account_usage.cached(folder)["used"],5)
+            with patch.object(cloud,"post",side_effect=cloud.TemporaryError("offline")):
+                with self.assertRaises(cloud.TemporaryError):worker.admit("offline")
+            self.assertEqual(store.db.execute("SELECT count(*) FROM daily_uses").fetchone()[0],2)
+
     def test_personal_sync_verifies_encrypted_key_and_preserves_root(self):
         creds = dict(apiBase=cloud.SXZ, userName="A", password="fixture-password-A")
         key = "fixture-private-model-key-published"

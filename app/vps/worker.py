@@ -8,6 +8,7 @@ from pathlib import Path
 import tempfile
 import time
 from .clock import ZoneInfo
+from . import account_usage
 
 from .titles import folder_placeholder, placeholder, topic, reconcile
 from .channel import Channel, active_folders, is_question
@@ -165,6 +166,19 @@ class Worker:
         except ValueError:
             raise ValueError('请填写有效的正整数编号或页码。') from None
 
+    def admit(self,job_id,delivery=False):
+        if not account_usage.binding(self.data_dir):
+            return self.store.reserve_use(self.day(),job_id,self.config["daily_use_limit"])
+        if delivery and self.store.db.execute(
+                "SELECT 1 FROM daily_uses WHERE day=? AND job_id=?",(account_usage.day(),job_id)).fetchone():
+            return True
+        day=account_usage.sync(self.data_dir,job_id)
+        return bool(day) and self.store.reserve_use(day,job_id,2**31-1)
+
+    def silence_excess(self,folder):
+        if not account_usage.binding(self.data_dir):
+            self.store.silence_excess_pending(self.day(),folder,self.config["daily_use_limit"])
+
     def prepare(self, job, channel, renderer):
         # Read settings for each question, including changes saved during a batch.
         self.config = load_config(self.data_dir)
@@ -183,10 +197,10 @@ class Worker:
                     if snapshot.stamp==meta["snapshot"]:
                         self.store.silence_job(job["id"])
                         return
-        if not self.store.reserve_use(self.day(), job["id"], self.config["daily_use_limit"]):
+        if not self.admit(job["id"]):
             self.store.silence_job(job["id"])
             return
-        self.store.silence_excess_pending(self.day(), job["folder"], self.config["daily_use_limit"])
+        self.silence_excess(job["folder"])
         if job["attempts"] >= self.config["max_attempts"]:
             text = "该问题连续处理失败，已停止自动重试。请检查服务日志后新建笔记重试。"
             archived = self.store.db.execute('SELECT 1 FROM exchanges WHERE job_id=?', (job['id'],)).fetchone()
@@ -293,7 +307,7 @@ class Worker:
             apply_timezone(self.config)
             if not self.config["worker_enabled"] or self.stop.is_set():
                 return False
-            if not self.store.reserve_use(self.day(), row["job_id"], self.config["daily_use_limit"]):
+            if not self.admit(row["job_id"],delivery=True):
                 self.store.silence_job(row["job_id"])
                 continue
             try:
@@ -443,7 +457,7 @@ class Worker:
         limit = self.config["max_jobs_per_poll"]
         pending = []
         for sub in folders:
-            self.store.silence_excess_pending(self.day(), sub, self.config["daily_use_limit"])
+            self.silence_excess(sub)
             if self.deliver(channel, sub, renderer):
                 pending.extend(self.store.pending(sub, limit))
             else:
@@ -460,7 +474,7 @@ class Worker:
                 blocked.add(sub)
                 ok = False
         for sub in folders:
-            self.store.silence_excess_pending(self.day(), sub, self.config["daily_use_limit"])
+            self.silence_excess(sub)
             reconcile(self.store,channel,sub)
             original = self.store.meta("rename:" + sub)
             label = self.store.meta("label:" + sub)

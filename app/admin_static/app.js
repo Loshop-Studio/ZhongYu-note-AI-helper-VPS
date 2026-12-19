@@ -60,7 +60,7 @@ async function overview() {
   const today=new Intl.DateTimeFormat('en-CA',{timeZone:s.timezone,year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
   const requests=s.daily_requests.find(r=>r.day===today)?.requests||0;
   return `<div class="stats">${[
-    ['历史问答',s.history_count,'长期保存，随时回看','▤'],['今日使用',s.daily_uses,`每日最多 ${s.daily_use_limit} 条，含指令`,'▱'],['今日请求',requests,`每日上限 ${s.request_limit} 次`,'↗'],['待完成任务',(s.jobs.pending||0)+(s.jobs.ready||0),'包含待生成与待回传','◷']
+    ['历史问答',s.history_count,'长期保存，随时回看','▤'],[s.shared_usage?'账号今日使用':'今日使用',s.daily_uses,`每日最多 ${s.daily_use_limit} 条，含指令`,'▱'],['今日请求',requests,`每日上限 ${s.request_limit} 次`,'↗'],['待完成任务',(s.jobs.pending||0)+(s.jobs.ready||0),'包含待生成与待回传','◷']
   ].map(([t,n,h,i])=>`<div class="card"><div class="stat-head"><span>${t}</span><span class="stat-icon">${i}</span></div><div class="stat-value">${n}</div><div class="stat-foot">${esc(h)}</div></div>`).join('')}</div>
   <div class="grid-main"><section class="card"><div class="card-header"><h2>使用趋势</h2><small>最近 14 天</small></div>${chart(s.daily_requests)}<div class="chart-label"><i></i>模型生成与搜索请求尝试次数，非费用金额</div></section><section class="card"><div class="card-header"><h2>助手状态</h2><span class="pill ${phaseLabel(s)[1]}">${phaseLabel(s)[0]}</span></div>${[['当前模型',s.model],['检查间隔',s.poll_seconds+' 秒'],['最近云端扫描',date(s.last_poll)],['当前会话',s.active_session.title]].map(([k,v])=>`<div class="info-row"><span>${esc(k)}</span><span>${esc(v)}</span></div>`).join('')}${s.last_error?`<p class="error">最近错误：${esc(s.last_error)}</p>`:''}</section></div>
   <section class="card records"><div class="card-header record"><h2>最近的思考</h2><a href="#history">全部记录 →</a></div>${recent.items.slice(0,3).map(record).join('')||empty('还没有问答记录','先在助手目录新建一级文件夹，再在里面新建笔记提问。')}</section><div class="note">历史长期保留；模型只读取提问所在会话中有限长度的上下文。云机器暂停期间，助手无法处理新笔记。</div>`;
@@ -107,7 +107,7 @@ document.addEventListener('change',e=>{
     const kind=e.target.value,c=state.config.config,current=kind===c.provider;
     f.deepseek_base_url.value=current?c.deepseek_base_url:base;
     f.model.value=current?c.model:model;f.deepseek_key.value='';
-    f.deepseek_key.required=!current||!state.config.credentials.deepseek_key_set;
+    f.deepseek_key.required=(!current||!state.config.credentials.deepseek_key_set)&&!(state.config.personal_sync&&!state.config.credentials.password_set);
     f.page_vision.checked=current?c.page_vision:presets[kind][4];
     $('#wire').textContent=protocolName[presets[kind][3]];
     $('#minimax-help').hidden=kind!=='minimax';
@@ -128,7 +128,7 @@ function connections(v){
   <label>中育密码<input name="password" type="password" autocomplete="new-password" ${cr.password_set?'':'required'}></label>
   <label>模型厂商<select name="provider">${Object.entries(presets).map(([k,p])=>`<option value="${k}" ${k===c.provider?'selected':''}>${p[0]}</option>`).join('')}</select></label>
   <label>模型 API 地址<input name="deepseek_base_url" type="url" required value="${esc(c.deepseek_base_url)}"><small><span id="wire">${protocolName[presets[c.provider][3]]}</span> · 更换厂商或地址须填写新密钥。</small></label>
-  <label>模型密钥<input type="password" name="deepseek_key" autocomplete="new-password" ${cr.deepseek_key_set?'':'required'}></label>
+  <label>模型密钥<input type="password" name="deepseek_key" autocomplete="new-password" ${cr.deepseek_key_set||v.personal_sync?'':'required'}>${v.personal_sync?'<small>首次连接时留空可下载学生中心的模型和密钥。填写新密钥将加密同步到此账号的其他设备。</small>':''}</label>
   <p class="full" id="minimax-help" ${c.provider==='minimax'?'':'hidden'}>MiniMax H3 用于视频生成。问答请填对话模型 ID，例如 MiniMax-M4。国内站 https://api.minimax.cn/v1，国际站 https://api.minimax.io/v1，请使用对应平台的密钥。</p>
   <div class="full model-field"><label>模型 ID<input required name="model" value="${esc(c.model)}" placeholder="填写厂商提供的模型或接入点 ID"></label>
   <button type="button" data-action="models">获取模型列表</button>
@@ -220,7 +220,11 @@ async function load(view=state.view) {
         '<label class="toggle full"><input name="share_custom_prompt" type="checkbox">将自定义提示词同步到我的中育账号（新账号默认开启，其他登录设备和管理员可查看全文）</label><small class="full">管理员可查看模型、密钥配置状态、最近一次调用状态和预设提示词。关闭共享后，下次同步会移除该设备上报的自定义提示词。</small>');
       fields.share_custom_prompt.checked=state.config.config.share_custom_prompt;
       const policy=state.status?.account_policy||{};
-      if(policy.quota!=null)fields.daily_use_limit.disabled=true;
+      if(state.status?.shared_usage){
+        fields.daily_use_limit.value=state.status.daily_use_limit;
+        fields.daily_use_limit.disabled=true;
+        fields.daily_use_limit.insertAdjacentHTML('afterend','<small>全端共享，在<a href="https://zyai.spacy.top/" target="_blank" rel="noopener">学生中心</a>调整</small>');
+      }else if(policy.quota!=null)fields.daily_use_limit.disabled=true;
       if(policy.prompt!=null)fields.system_prompt.disabled=true;
       if(!state.config.developer)for(const key of ['daily_use_limit','system_prompt','timezone'])fields[key].disabled=true;
       if(state.config.config.provider!=='deepseek'){fields.thinking.disabled=true;fields.web_search.disabled=true;}
@@ -347,7 +351,7 @@ document.addEventListener('submit',async e=>{
       const changes={};for(const el of form.elements){if(!el.name||el.disabled)continue;changes[el.name]=el.type==='checkbox'?el.checked:el.type==='number'?Number(el.value):el.value;}
       state.config=await api('/api/config',{changes,revision:state.config.revision});toast('助手设置已保存。');await load();
     }else if(form.id==='edition-form'){await api('/api/edition',{signature:fields.signature.trim()});$('#modal').close();await load();}
-    else if(form.id==='credentials-form'){fields.page_vision=form.elements.page_vision.checked;state.config=await api('/api/credentials',{...fields,sync_personal:!!state.config.personal_sync,revision:state.config.revision});form.reset();toast(state.config.personal_sync?'本机已保存，配置已进入同步队列。':'已保存，请在总览检查连接状态。');updateStatus(await api('/api/status'));await load();}
+    else if(form.id==='credentials-form'){fields.page_vision=form.elements.page_vision.checked;state.config=await api('/api/credentials',{...fields,sync_personal:!!state.config.personal_sync,revision:state.config.revision});form.reset();toast(state.config.personal_sync?.state==='synced'?'已下载账号模型和密钥。':state.config.personal_sync?'本机已保存，配置已进入同步队列。':'已保存，请在总览检查连接状态。');updateStatus(await api('/api/status'));await load();}
     else if(form.id==='delete-session'){
       const id=Number(form.dataset.id);
       await api('/api/sessions',{action:'delete',id,confirm:true});
