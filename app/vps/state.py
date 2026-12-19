@@ -33,6 +33,12 @@ def job_key(folder, note):
     return hashlib.sha256(json.dumps(payload, ensure_ascii=False).encode()).hexdigest()
 
 
+def account_identity(credentials):
+    # Historical database encoding differs from the device registration format.
+    return hashlib.sha256(json.dumps([credentials["apiBase"].rstrip("/"),
+                                      credentials["userName"]]).encode()).hexdigest()
+
+
 class Store(Archive):
     def __init__(self, path, readonly=False):
         self.path = Path(path).resolve()
@@ -84,8 +90,7 @@ class Store(Archive):
             self.db.execute("INSERT OR REPLACE INTO meta VALUES (?,?)", (key, str(value)))
 
     def bind_account(self, credentials):
-        identity = hashlib.sha256(json.dumps([credentials["apiBase"].rstrip("/"),
-                                             credentials["userName"]]).encode()).hexdigest()
+        identity = account_identity(credentials)
         old = self.meta("account")
         if old and old != identity:
             raise ValueError("此数据目录已绑定其他账号或服务器，请使用新的数据目录")

@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 from . import registry, student_client as cloud
 from .settings import (atomic_json, configuration_lock, credentials_lock, load_config,
                        load_credentials, load_key, student_link)
-from .state import Store
+from .state import Store, account_identity
 from .student_device import machine, school_origin
 
 
@@ -87,7 +87,7 @@ def publish_pending(folder):
                 return
             creds = load_credentials(folder)
             with contextlib.closing(Store(folder / "worker.sqlite3", readonly=True)) as store:
-                owner = hashlib.sha256(json.dumps([creds["apiBase"].rstrip("/"), creds["userName"]]).encode()).hexdigest()
+                owner = account_identity(creds)
                 if store.meta("account") not in (None, "", owner):
                     raise ValueError("会话历史与已保存的中育账号不匹配。")
             conf = load_config(folder)

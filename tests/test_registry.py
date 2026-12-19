@@ -90,6 +90,80 @@ from vps.provider import trim_formula
 from Crypto.Signature import eddsa
 
 
+class LegacyRegistrationTests(unittest.TestCase):
+    def setUp(self):
+        temp=tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.folder=Path(temp.name)
+        self.creds=dict(apiBase="http://school.example/",userName="学生甲",password="fixture-password")
+        self.old=dict(secret="a"*64,name="原昵称")
+        atomic_json(self.folder/"device.json",self.old)
+
+    def test_first_sync_repairs_once_even_when_network_unavailable(self):
+        from vps.state import Store
+        from vps.admin import AdminApp
+        store=Store(self.folder/"worker.sqlite3")
+        store.bind_account(self.creds)
+        store.set_meta("saved","history")
+        store.close()
+        atomic_json(self.folder/"zy_credentials.json",self.creds)
+        with patch.object(AdminApp,"status",return_value=dict(daily_uses=0,daily_use_limit=10,phase="idle")), \
+                patch.object(registry,"build_opener") as opener:
+            opener.return_value.open.side_effect=TimeoutError()
+            with self.assertRaises(TimeoutError):
+                registry.sync(self.folder)
+            req=opener.return_value.open.call_args.args[0]
+            self.assertEqual(req.get_header("X-zy-device"),self.old["secret"])
+            self.assertNotIn(self.creds["password"].encode(),req.data)
+        reg=registry.read(self.folder,"device.json")
+        self.assertEqual(reg,dict(self.old,**registry.account_fields(self.creds)))
+        self.assertFalse((self.folder/"personal-sync.json").exists())
+        with patch("vps.settings.atomic_json") as writer:
+            self.assertEqual(registry.registration(self.folder),reg)
+            writer.assert_not_called()
+        store=Store(self.folder/"worker.sqlite3",readonly=True)
+        self.assertEqual(store.meta("saved"),"history")
+        store.close()
+
+    def test_unregistered_and_missing_credentials_do_not_enroll(self):
+        self.assertFalse(registry.registration(self.folder))
+        self.assertEqual(registry.read(self.folder,"device.json"),self.old)
+        (self.folder/"device.json").unlink()
+        atomic_json(self.folder/"zy_credentials.json",self.creds)
+        self.assertFalse(registry.registration(self.folder))
+        self.assertFalse((self.folder/"device.json").exists())
+
+    def test_ownership_conflicts_preserve_old_registration(self):
+        from vps.state import Store
+        atomic_json(self.folder/"zy_credentials.json",self.creds)
+        for partial in (dict(school="https://other.example"),dict(username="乙"),dict(account="different")):
+            row=dict(self.old,**partial)
+            atomic_json(self.folder/"device.json",row)
+            with self.assertRaises(ValueError):
+                registry.registration(self.folder)
+            self.assertEqual(registry.read(self.folder,"device.json"),row)
+        atomic_json(self.folder/"device.json",self.old)
+        atomic_json(self.folder/"device-lease.json",dict(account="different"))
+        with self.assertRaises(ValueError):
+            registry.registration(self.folder)
+        (self.folder/"device-lease.json").unlink()
+        db=Store(self.folder/"worker.sqlite3")
+        db.bind_account(dict(self.creds,userName="乙"))
+        db.close()
+        with self.assertRaises(ValueError):
+            registry.registration(self.folder)
+        self.assertEqual(registry.read(self.folder,"device.json"),self.old)
+
+    def test_classroom_folders_use_their_own_link(self):
+        for index,name in enumerate(("甲","乙")):
+            folder=self.folder/"users"/str(index)
+            atomic_json(folder/"student-link.json",dict(credentials=dict(self.creds,userName=name)))
+            atomic_json(folder/"device.json",dict(secret=str(index)*64,name=name))
+            result=registry.registration(folder)
+            self.assertEqual(result["username"],name)
+            self.assertEqual(result["secret"],str(index)*64)
+
+
 class RegistryTest(unittest.TestCase):
     def test_lease_scope_expiry_and_revoke(self):
         with tempfile.TemporaryDirectory() as temp:

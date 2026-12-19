@@ -19,7 +19,7 @@ STATES = ("idle","paused","processing","error","unknown")
 
 def read(data, name):
     try:
-        return json.loads((Path(data)/name).read_text("utf8"))
+        return json.loads((Path(data)/name).read_text("utf-8-sig"))
     except (ValueError,OSError):
         return {}
 
@@ -68,6 +68,55 @@ def info(data):
                 synced=verified(data).get("expires",TTL)-TTL)
 
 
+def account_fields(credentials):
+    school=credentials["apiBase"].strip().rstrip("/")
+    username=credentials["userName"].strip()
+    account=hashlib.sha256(json.dumps([school,username],ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
+    return dict(account=account,school=school,username=username)
+
+
+def registration(data):
+    """Complete legacy opt-in registrations without changing their device identity."""
+    from .settings import atomic_json, credentials_lock, load_credentials, student_link
+    from .state import account_identity
+    data=Path(data)
+    reg=read(data,"device.json")
+    if not reg or not isinstance(reg,dict):
+        return {}
+    if all(reg.get(k) for k in ("account","school","username")):
+        return reg
+    # Recheck after locking: the settings form may have switched accounts meanwhile.
+    with credentials_lock(data,exclusive=True):
+        reg=read(data,"device.json")
+        if not isinstance(reg,dict) or not isinstance(reg.get("secret"),str) or not re.fullmatch("[a-f0-9]{64}",reg["secret"]):
+            return {}
+        try:
+            if (student_link(data) or {}).get("needs_login"):
+                return {}
+            creds=load_credentials(data)
+            fields=account_fields(creds)
+        except (KeyError,TypeError,AttributeError,ValueError):
+            return {}
+        if not all(fields.values()):
+            return {}
+        if any(reg.get(k) and reg[k]!=v for k,v in fields.items()):
+            raise ValueError("旧设备与当前账号不一致")
+        prior=read(data,"device-lease.json").get("account")
+        if prior and prior!=fields["account"]:
+            raise ValueError("设备授权属于其他账号")
+        db=data/"worker.sqlite3"
+        if db.exists():
+            with closing(sqlite3.connect(db.resolve().as_uri()+"?mode=ro",uri=True)) as conn:
+                row=conn.execute("SELECT value FROM meta WHERE key='account'").fetchone()
+            if row and row[0] and row[0]!=account_identity(creds):
+                raise ValueError("历史记录属于其他账号")
+        reg.update(fields)
+        if not reg.get("name"):
+            reg["name"]="助手-"+identity(reg["secret"])[:6]
+        atomic_json(data/"device.json",reg)
+        return reg
+
+
 def setup(data, nickname):
     from .settings import atomic_json
     reg=read(data,"device.json") or dict(secret=secrets.token_hex(32))
@@ -77,12 +126,10 @@ def setup(data, nickname):
     except ValueError:
         credentials={}
     if credentials:
-        scope=credentials["apiBase"].strip().rstrip("/")
-        username=credentials["userName"].strip()
-        account=hashlib.sha256(json.dumps([scope,username],ensure_ascii=False,separators=(",",":")).encode()).hexdigest()
-        if reg.get("account",account)!=account:
+        fields=account_fields(credentials)
+        if reg.get("account",fields["account"])!=fields["account"]:
             reg=dict(secret=secrets.token_hex(32))
-        reg.update(account=account,school=scope,username=username)
+        reg.update(fields)
     reg["name"]=nickname.strip()[:32] or "助手-"+identity(reg["secret"])[:6]
     atomic_json(Path(data)/"device.json",reg)
 
@@ -131,8 +178,8 @@ def sync(data, classroom=False):
     from .upgrade import VERSION
     from .settings import atomic_json
     from .edition import offline
-    reg=read(data,"device.json")
-    if not reg or not reg.get("account"):
+    reg=registration(data)
+    if not reg:
         return
     s=AdminApp(data,"http://127.0.0.1").status()
     old=verified(data)

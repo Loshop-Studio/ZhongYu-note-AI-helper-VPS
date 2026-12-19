@@ -88,4 +88,5 @@ curl -fsSL https://raw.githubusercontent.com/nickfox395/ZhongYu-note-AI-helper-V
 - **一体机的 API Key 输入框空着。** 已保存的密钥不会回显。登录后先看「当前模型」和用户中心的设备状态；只有更新密钥时才需重新输入。
 - **平板没有回复。** 确认问题笔记位于一级会话文件夹并已同步，再看运行设备是否在线、是否暂停、今日额度是否用完。首次扫描默认跳过原有笔记，可新建一条知识点问题验证。
 - **同一问题出现两次回复。** 查看用户中心是否有两台设备同时运行同一中育账号。每个平板助手目录保留一个运行端即可。
+- **升级后设备未关联账号。** 从 v2.7.7 开始，已登记的旧设备会在启动时读取原有中育账号，核对历史归属后补齐绑定，保留原设备编号。未登记的设备仍需先保存连接。账号或学校与历史不符时不会自动改绑。此更新不会开启学生中心同步。
 - **要升级。** Windows 在原设备选择原来的版本覆盖安装；Linux 用户级部署可在后台检查更新，或重跑安装命令。各版安装文件、独立安装程序及 SHA-256 校验值见发行页。[个人仓库](https://github.com/nickfox395/ZhongYu-note-AI-helper-VPS/releases/latest) · [工作室仓库](https://github.com/Loshop-Studio/ZhongYu-note-AI-helper-VPS/releases/latest)
