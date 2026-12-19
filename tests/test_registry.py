@@ -20,6 +20,32 @@ class ReportTests(unittest.TestCase):
             update_config(folder,{"system_prompt":"changed"})
             self.assertFalse(load_config(folder)["share_custom_prompt"])
 
+    def test_student_prompt_replication_and_local_choices(self):
+        from vps import account_prompt as p
+        with tempfile.TemporaryDirectory() as d, patch.object(edition,"developer",return_value=True):
+            folder=Path(d)
+            update_config(folder,dict(system_prompt="first",poll_interval_seconds=31))
+            packet,stamp=p.prepare(folder,"owner")
+            self.assertEqual(packet,dict(owner="owner",text="first",revision=0))
+            p.apply(folder,stamp,dict(owner="different",text="wrong",revision=1))
+            self.assertEqual(load_config(folder)["system_prompt"],"first")
+            p.apply(folder,stamp,dict(owner="owner",text="cloud",revision=1))
+            self.assertEqual(load_config(folder)["system_prompt"],"cloud")
+            self.assertEqual(load_config(folder)["poll_interval_seconds"],31)
+            self.assertNotIn("text",p.prepare(folder,"owner")[0])
+            update_config(folder,dict(system_prompt="edited"))
+            packet,stamp=p.prepare(folder,"owner")
+            self.assertEqual(packet,dict(owner="owner",text="edited",revision=1))
+            update_config(folder,dict(system_prompt="later"))
+            p.apply(folder,stamp,dict(owner="owner",text="cloud",revision=2))
+            self.assertEqual(load_config(folder)["system_prompt"],"later")
+            update_config(folder,dict(share_custom_prompt=False))
+            packet,stamp=p.prepare(folder,"owner")
+            self.assertIsNone(packet["text"])
+            p.apply(folder,stamp,dict(owner="owner",text="private",revision=2))
+            self.assertEqual(load_config(folder)["system_prompt"],"later")
+            self.assertNotIn("text",p.prepare(folder,"owner")[0])
+
     def test_device_requests_identify_the_client(self):
         import threading
         from vps import student_client,upgrade

@@ -217,7 +217,7 @@ async function load(view=state.view) {
       const settingsForm=$('#settings-form');
       const fields=settingsForm.elements;
       fields.system_prompt.closest('label').insertAdjacentHTML('afterend',
-        '<label class="toggle full"><input name="share_custom_prompt" type="checkbox">向管理员共享我的自定义提示词（新账号默认开启，管理员可查看全文）</label><small class="full">管理员可查看模型、密钥配置状态、最近一次调用状态和预设提示词。关闭共享后，下次同步会移除该设备上报的自定义提示词。</small>');
+        '<label class="toggle full"><input name="share_custom_prompt" type="checkbox">将自定义提示词同步到我的中育账号（新账号默认开启，其他登录设备和管理员可查看全文）</label><small class="full">管理员可查看模型、密钥配置状态、最近一次调用状态和预设提示词。关闭共享后，下次同步会移除该设备上报的自定义提示词。</small>');
       fields.share_custom_prompt.checked=state.config.config.share_custom_prompt;
       const policy=state.status?.account_policy||{};
       if(policy.quota!=null)fields.daily_use_limit.disabled=true;

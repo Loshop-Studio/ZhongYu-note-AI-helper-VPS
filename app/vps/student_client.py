@@ -128,6 +128,8 @@ def binding(profile,password,token,label):
     result=dict(token=token,label=label,salt=profile["salt"],revision=profile["revision"],model=item,
                 credentials=dict(apiBase=profile["school"],userName=profile["username"],password=password))
     model_key(result)
+    if profile.get("account_prompt"):
+        result["initial_prompt"]=profile["account_prompt"]
     return result
 
 

@@ -122,7 +122,9 @@ def refresh(folder):
     try:
         if not device.get("activated"):
             cloud.post(cloud.PORTAL+"activate", {}, device["token"])
-        reply = cloud.post(cloud.PORTAL+"heartbeat", dict(phase=phase, revision=device["revision"]), device["token"])
+        from . import account_prompt
+        reply=account_prompt.heartbeat(folder,device,phase,
+            lambda body: cloud.post(cloud.PORTAL+"heartbeat",body,device["token"]))
         profile = reply.get("profile")
         if not profile and device.get("activated"):
             return

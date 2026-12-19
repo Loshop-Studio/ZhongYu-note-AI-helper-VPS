@@ -91,6 +91,12 @@ def apply_link(app,folder,link):
         if folder!=root and not (folder/"ai_config.json").exists():
             host_config=load_config(root)
             changes.update({k:host_config[k] for k in ("font_regular","font_bold","font_symbols") if host_config[k]})
+        initial=link.pop("initial_prompt",None)
+        if initial:
+            from . import account_prompt
+            packet,stamp=account_prompt.prepare(folder,link["salt"])
+            if initial.get("revision") and ("text" not in packet or packet["revision"]==0):
+                account_prompt.apply(folder,stamp,initial)
         atomic_json(folder/"student-link.json",link)
         registry.setup(folder,registry.read(folder,"device.json").get("name") or link["credentials"]["userName"])
         update_config(folder,changes)
@@ -183,7 +189,9 @@ def heartbeat(folder):
         phase="paused"
     if not link.get("activated"):
         cloud.post(cloud.PORTAL+"activate",{},link["token"])
-    reply=cloud.post(cloud.PORTAL+"heartbeat",dict(phase=phase,revision=link["revision"]),link["token"])
+    from . import account_prompt
+    reply=account_prompt.heartbeat(folder,link,phase,
+        lambda body: cloud.post(cloud.PORTAL+"heartbeat",body,link["token"]))
     updated=link
     profile=reply.get("profile")
     if profile:
@@ -192,6 +200,7 @@ def heartbeat(folder):
             raise ValueError("账号绑定发生变化，请重新登录。")
         try:
             updated=cloud.binding(profile,creds["password"],link["token"],link["label"])
+            updated.pop("initial_prompt",None)
             updated["credentials"]["apiBase"]=creds["apiBase"]
         except ValueError:
             cloud.post(cloud.PORTAL+"heartbeat",{"phase":"error"},link["token"])
