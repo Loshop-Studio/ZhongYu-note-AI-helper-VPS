@@ -8,6 +8,28 @@ from vps.settings import DEFAULTS, validate
 
 
 class Providers(unittest.TestCase):
+    def test_minimax_model_and_endpoint(self):
+        config=dict(DEFAULTS, provider="minimax", model="MiniMax H3", deepseek_base_url="https://api.minimax.cn")
+        client=DeepSeek("test-key",config,Mock(return_value=True))
+        client.opener.open=Mock()
+        with self.assertRaisesRegex(ProviderError,"unsupported_model"):
+            client.answer("问题",[],[])
+        client.opener.open.assert_not_called()
+        client.reserve.assert_not_called()
+        config["model"]="MiniMax-M4"
+        client.opener.open.return_value.__enter__=Mock()
+        client.opener.open.return_value.__exit__=Mock(return_value=False)
+        client.opener.open.return_value.__enter__.return_value.read.return_value=b'{"base_resp":{"status_code":1004,"status_msg":"private"}}'
+        for url in ("https://api.minimax.cn", "https://api.minimax.io/v1/chat/completions",
+                    "https://api.minimaxi.com/v1"):
+            config["deepseek_base_url"]=url
+            with self.assertRaisesRegex(ProviderError,"^minimax_1004$") as error:
+                client.answer("问题",[],[])
+            self.assertTrue(error.exception.permanent)
+            req=client.opener.open.call_args.args[0]
+            self.assertEqual(req.full_url,url.split("/v1")[0]+"/v1/chat/completions")
+            self.assertEqual(req.get_header("Authorization"),"Bearer test-key")
+
     @patch("vps.protocols.jpeg", return_value="IMAGE")
     def test_every_protocol_preserves_system_history_vision_and_hides_reasoning(self, jpeg):
         responses = {

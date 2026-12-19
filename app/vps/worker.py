@@ -11,7 +11,7 @@ from .clock import ZoneInfo
 
 from .titles import folder_placeholder, placeholder, topic, reconcile
 from .channel import Channel, active_folders, is_question
-from .provider import DeepSeek, ProviderError, DailyLimit
+from .provider import DeepSeek, ProviderError, DailyLimit, failure_hint
 from .render import Renderer
 from .settings import (atomic_json, config_revision, configuration_lock, credentials_lock,
                        has_credentials, load_config, load_credentials, load_key, update_config)
@@ -232,7 +232,12 @@ class Worker:
                                  "空白页或无法辨认时不要输出标题或主题。")
                     elif naming:
                         query += "\n请先单独写一行“主题：”加简短的知识点名称，再换行回答。"
-                    answer = provider.answer(query, urls, history, search=search)
+                    try:
+                        answer = provider.answer(query, urls, history, search=search)
+                    except ProviderError as exc:
+                        self.record_model_call(exc.code)
+                        raise
+                    self.record_model_call("ok")
                     info = getattr(provider, 'last_metadata', {})
                     metadata = dict(info) if isinstance(info, dict) else {}
                     if naming or generic:
@@ -265,12 +270,21 @@ class Worker:
             code = error_code(exc)
             LOG.warning("generation_failed job=%s code=%s attempt=%d", job["id"][:12], code, attempts)
             if attempts >= self.config["max_attempts"] or (isinstance(exc, ProviderError) and exc.permanent):
-                text = (f"暂时无法完成这个问题（{code}）。\n"
-                        "本条已停止自动重试。请检查账号、模型额度或网络后，新建笔记重试。")
+                hint = failure_hint(code, self.config["provider"])
+                text = f"暂时无法完成这个问题（{code}）。\n{hint}\n本条已停止自动重试。修正后请新建笔记。"
                 archived = self.store.db.execute('SELECT 1 FROM exchanges WHERE job_id=?', (job['id'],)).fetchone()
                 self.store.ready(job, renderer.paginate(text), self.day() if archived else None, text, success=False)
             else:
                 self.store.retry(job["id"], code, min(3600, 30 * 2 ** attempts))
+
+    def record_model_call(self, code):
+        # Reporting failures must never cause another paid model call.
+        try:
+            atomic_json(self.data_dir / "model-call.json", {
+                "provider": self.config["provider"], "model": self.config["model"],
+                "result": code, "at": int(time.time())})
+        except OSError:
+            LOG.warning("model_status_not_saved")
 
     def deliver(self, channel, folder, renderer):
         rows = self.store.outbox(folder)

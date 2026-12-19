@@ -62,6 +62,16 @@ curl -fsSL https://raw.githubusercontent.com/nickfox395/ZhongYu-note-AI-helper-V
 
 内置预设包括 DeepSeek、Kimi、智谱 GLM、腾讯混元、小米 MiMo、通义、豆包、百度千帆、MiniMax、硅基流动、OpenAI、Claude、Gemini、Grok、Mistral 和 OpenRouter，也支持自定义兼容接口。请使用厂商控制台签发的 API Key，以及该密钥可访问的模型 ID。锡中使用的学校 API 地址为 `http://sxz.api.zykj.org`；其他学校请填写自己的地址。
 
+### MiniMax 和认证失败
+
+在学生中心或助手设置中选择对话模型，例如 `MiniMax-M4`。H3 用于视频生成，无法用于笔记问答。按密钥所属平台选择[国内站](https://platform.minimax.cn/docs/api-reference/text-openai-api)的 `https://api.minimax.cn/v1` 或[国际站](https://platform.minimax.io/docs/api-reference/text-openai-api)的 `https://api.minimax.io/v1`。
+
+遇到 `http_401` 时先核对密钥和区域，确认使用所选模型支持的密钥类型。更换地址要重新输入该平台的 API Key，只填密钥本身。一体机用户请在学生中心保存后，在一体机确认模型已同步，再新建笔记提问。旧配置不会自动切换到别的地区或付费模型。
+
+### 管理员能看到什么
+
+管理员能查看学生中心的当前模型、每台设备上报的厂商与模型、密钥配置状态、最近调用时间和结果码。设备默认同步分发版预设和管理员指定的提示词。个人自定义提示词由用户在助手设置中勾选共享，取消后下次成功同步会清除该设备上报的内容。设备状态上报不含明文 API Key、笔记或回复。
+
 ## 会话与备份
 
 | 想做什么 | 在哪里操作 |

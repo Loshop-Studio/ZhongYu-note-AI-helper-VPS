@@ -349,7 +349,8 @@ class AdminApp:
             from .provider import DeepSeek, ProviderError
             kind = body.get("provider")
             base = str(body.get("base","")).rstrip("/")
-            if not isinstance(kind,str) or kind not in PROVIDERS or not base or base!=PROVIDERS[kind][1]:
+            region = kind == "minimax" and base in ("https://api.minimax.io/v1", "https://api.minimaxi.com/v1")
+            if not isinstance(kind,str) or kind not in PROVIDERS or not base or (base!=PROVIDERS[kind][1] and not region):
                 raise HTTPError(400,"自动获取仅支持预设地址。专属或自定义地址请手填模型 ID。")
             with configuration_lock(self.data_dir):
                 config=load_config(self.data_dir)
@@ -362,7 +363,8 @@ class AdminApp:
             try:
                 result={"models":DeepSeek(key,config,lambda:False).models()}
             except ProviderError as e:
-                raise HTTPError(400,"无法读取模型列表（"+e.code+"），请核对密钥或手填模型 ID。") from None
+                from .provider import failure_hint
+                raise HTTPError(400,"无法读取模型列表（"+e.code+"）。"+failure_hint(e.code,kind)+" 也可手填模型 ID。") from None
         elif path == '/api/upgrade':
             from .upgrade import run
             result = run(self.data_dir, body.get('target'))
@@ -478,6 +480,9 @@ class AdminApp:
                 raise HTTPError(400, '历史已绑定当前中育账号和服务器，只能更新同账号密码。')
             password = body.get('password', '')
             key = body.get('deepseek_key', '').strip()
+            from .catalog import MINIMAX_HINT, unsupported_chat_model
+            if unsupported_chat_model(body.get("provider", config["provider"]), body.get("model", config["model"])):
+                raise HTTPError(400, MINIMAX_HINT)
             base = body.get('deepseek_base_url', config['deepseek_base_url']).rstrip('/')
             if not isinstance(password, str) or len(password) > 1024:
                 raise HTTPError(400, '中育密码格式无效。')

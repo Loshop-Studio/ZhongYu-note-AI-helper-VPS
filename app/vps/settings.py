@@ -43,6 +43,7 @@ DEFAULTS = {
     "font_bold": "",
     "font_symbols": "",
     "system_prompt": edition.PROMPT,
+    "share_custom_prompt": False,
 
 }
 
@@ -155,7 +156,7 @@ def validate(config):
         value = config[key]
         if type(value) is not int or not low <= value <= high:
             raise ConfigError(f"{key} 必须为 {low}～{high} 的整数")
-    for key in ("create_folder", "ignore_existing_on_first_run", "web_search", "worker_enabled"):
+    for key in ("create_folder", "ignore_existing_on_first_run", "web_search", "worker_enabled", "share_custom_prompt"):
         if type(config[key]) is not bool:
             raise ConfigError(key + " 必须为 true 或 false")
     if config["thinking"] not in ("off", "low", "high", "max"):

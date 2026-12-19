@@ -2,6 +2,7 @@
 import json
 import re
 from . import protocols
+from .catalog import MINIMAX_HINT, unsupported_chat_model
 import urllib.error
 import urllib.request
 
@@ -22,6 +23,37 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def failure_hint(code, provider):
+    if code == "unsupported_model":
+        return MINIMAX_HINT
+    if code in ("http_401", "minimax_1004", "minimax_2049", "minimax_2057"):
+        if provider == "minimax":
+            return ("MiniMax 未接受密钥。请在学生中心或助手设置核对开通区域、密钥类型和模型 ID。"
+                    "国内站用 https://api.minimax.cn/v1，国际站用 https://api.minimax.io/v1。"
+                    "更换地址需重新填写对应平台的 Key。")
+        return "模型服务未接受密钥。请核对厂商、接口地址和 API Key，保存后重试。"
+    if code in ("http_402", "minimax_1008"):
+        return "模型服务提示余额不足，请检查该密钥对应的账户余额。"
+    if code == "http_403":
+        return "模型服务拒绝访问，请核对密钥权限、模型权限和服务区域。"
+    if code in ("http_400", "http_404", "http_422", "invalid_model"):
+        return "请核对接口地址、模型 ID 和模型支持的输入格式。"
+    if code in ("http_429", "minimax_1002", "minimax_2062"):
+        return "请求频率或套餐用量达到限制，请稍后再试。"
+    return "请检查模型设置、额度或网络。"
+
+
+def minimax_error(result):
+    if not isinstance(result, dict):
+        return
+    info = result.get("base_resp")
+    if not isinstance(info, dict):
+        return
+    code = str(info.get("status_code", 0))
+    if code != "0" and re.fullmatch(r"[1-9][0-9]{3}", code):
+        raise ProviderError("minimax_" + code, code in ("1004", "1008", "2049", "2057"))
+
+
 class DeepSeek:
     def __init__(self, key, config, reserve):
         self.key, self.config, self.reserve = key, config, reserve
@@ -30,8 +62,16 @@ class DeepSeek:
     def request(self, path, body=None, billed=True):
         if billed and not self.reserve():
             raise DailyLimit()
+        base = self.config["deepseek_base_url"].rstrip("/")
+        if self.config["provider"] == "minimax":
+            if base.endswith("/chat/completions"):
+                base = base[:-len("/chat/completions")]
+            if base in ("https://api.minimax.cn", "https://api.minimaxi.com", "https://api.minimax.io"):
+                base += "/v1"
+            if base.endswith("/anthropic") or base.endswith("/anthropic/v1"):
+                raise ProviderError("invalid_model", True)
         req = urllib.request.Request(
-            self.config["deepseek_base_url"].rstrip("/") + path,
+            base + path,
             data=json.dumps(body, ensure_ascii=False).encode() if body is not None else None,
             headers=protocols.headers(self.config["provider"],self.key))
         try:
@@ -39,11 +79,21 @@ class DeepSeek:
                 raw = response.read(4 * 1024 * 1024 + 1)
                 if len(raw) > 4 * 1024 * 1024:
                     raise ProviderError("response_too_large", True)
-                return json.loads(raw)
+                result = json.loads(raw)
+                if self.config["provider"] == "minimax":
+                    minimax_error(result)
+                return result
         except urllib.error.HTTPError as exc:
             # Do not put provider response bodies, request URLs or credentials in logs.
             code = exc.code
-            exc.close()
+            try:
+                if self.config["provider"] == "minimax" and code in (400, 401, 403, 429):
+                    try:
+                        minimax_error(json.loads(exc.read(16384)))
+                    except (OSError, TypeError, ValueError):
+                        pass
+            finally:
+                exc.close()
             raise ProviderError(f"http_{code}", code in (400, 401, 402, 403, 404, 422)) from None
         except (urllib.error.URLError, TimeoutError, OSError):
             raise ProviderError("network_error") from None
@@ -68,6 +118,8 @@ class DeepSeek:
         return sorted(models)[:1000]
 
     def answer(self, question, urls, history, search=False):
+        if unsupported_chat_model(self.config["provider"], self.config["model"]):
+            raise ProviderError("unsupported_model", True)
         native = self.config["provider"] == "deepseek"
         if search and not native:
             return "该厂商未接入联网搜索，请直接提问。"

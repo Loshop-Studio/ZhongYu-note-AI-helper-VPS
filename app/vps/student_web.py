@@ -64,6 +64,9 @@ def model_form(folder,ctx,csrf,query):
             field("模型 API 地址","base",base,extra='required')+field("模型 ID","model",model,extra='required maxlength="256"')+
             field("API Key","key",kind="password",extra='maxlength="1024" autocomplete="off"')+
             '<p>同一厂商和地址可留空沿用已保存的密钥。</p>')
+    if kind == "minimax":
+        from .catalog import MINIMAX_HINT
+        fields += "<p>"+esc(MINIMAX_HINT)+"</p>"
     return '<h2>模型设置</h2>'+choose+form("model",csrf,fields,"保存到我的账号并运行")
 
 
@@ -83,6 +86,8 @@ def dashboard(app,folder,ctx,csrf,query):
         settings+='<p>每日使用上限：'+esc(conf["daily_use_limit"])+' 次</p>'
     for name,label in (("reply_images","允许回复插图"),("auto_images","允许自动搜图"),("page_vision","识别笔记图片")):
         settings+='<label class="check"><input type="checkbox" name="'+name+'" value="1"'+(' checked' if conf[name] else '')+'>'+label+'</label>'
+    settings+='<p>管理员可查看模型、密钥配置状态、最近一次调用状态和预设提示词。</p>'
+    settings+='<label class="check"><input type="checkbox" name="share_custom_prompt" value="1"'+(' checked' if conf['share_custom_prompt'] else '')+'>向管理员共享我的自定义提示词</label>'
     body+='<h2>本机助手设置</h2>'+form("settings",csrf,settings,"保存助手设置")
     if link:
         action="pause" if conf["worker_enabled"] else "resume"
@@ -245,7 +250,7 @@ def serve(app,env,start):
                         device=ctx["label"],allow_http=ctx["allow_http"],import_legacy=True))
                     headers.extend(extra)
                 elif path=="/me/settings":
-                    changes=dict(poll_interval_seconds=int(data["poll"]))
+                    changes=dict(poll_interval_seconds=int(data["poll"]),share_custom_prompt=data.get("share_custom_prompt")=="1")
                     changes.update({k:data.get(k)=="1" for k in ("reply_images","auto_images","page_vision")})
                     if "limit" in data or "prompt" in data:
                         changes.update(daily_use_limit=int(data["limit"]),system_prompt=data["prompt"])

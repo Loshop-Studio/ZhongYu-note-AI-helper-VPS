@@ -6,6 +6,28 @@ from unittest.mock import patch
 from test_vps import Base
 from vps import registry,edition
 from vps.settings import load_config,update_config,atomic_json
+
+
+class ReportTests(unittest.TestCase):
+    def test_runtime_has_no_key_or_endpoint_and_respects_prompt_setting(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(edition,'developer',return_value=True):
+            folder=Path(d)
+            key='private-key-123456789099'
+            (folder/'deepseek_key.txt').write_text(key)
+            atomic_json(folder/'ai_config.json',dict(model="example",system_prompt="sensitive "+key))
+            self.assertIsNone(registry.runtime_info(folder)["prompt"])
+            update_config(folder,{"share_custom_prompt":True})
+            r=registry.runtime_info(folder)
+            self.assertTrue(r["key_set"])
+            self.assertEqual(r["model"],"example")
+            self.assertEqual(r["source"],"custom")
+            self.assertNotIn(key,str(r))
+            self.assertNotIn("https://",str(r))
+            atomic_json(folder/"model-call.json",dict(provider="deepseek",model="example",result="http_401",at=1))
+            self.assertEqual(registry.runtime_info(folder)["result"],"http_401")
+            update_config(folder,{"model":"second","share_custom_prompt":False})
+            self.assertNotIn("result",registry.runtime_info(folder))
+            self.assertIsNone(registry.runtime_info(folder)["prompt"])
 from vps.provider import trim_formula
 from Crypto.Signature import eddsa
 

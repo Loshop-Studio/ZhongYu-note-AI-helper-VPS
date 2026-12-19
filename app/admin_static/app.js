@@ -110,6 +110,7 @@ document.addEventListener('change',e=>{
     f.deepseek_key.required=!current||!state.config.credentials.deepseek_key_set;
     f.page_vision.checked=current?c.page_vision:presets[kind][4];
     $('#wire').textContent=protocolName[presets[kind][3]];
+    $('#minimax-help').hidden=kind!=='minimax';
     $('#model-list').hidden=true;
   }
 });
@@ -128,6 +129,7 @@ function connections(v){
   <label>模型厂商<select name="provider">${Object.entries(presets).map(([k,p])=>`<option value="${k}" ${k===c.provider?'selected':''}>${p[0]}</option>`).join('')}</select></label>
   <label>模型 API 地址<input name="deepseek_base_url" type="url" required value="${esc(c.deepseek_base_url)}"><small><span id="wire">${protocolName[presets[c.provider][3]]}</span> · 更换厂商或地址须填写新密钥。</small></label>
   <label>模型密钥<input type="password" name="deepseek_key" autocomplete="new-password" ${cr.deepseek_key_set?'':'required'}></label>
+  <p class="full" id="minimax-help" ${c.provider==='minimax'?'':'hidden'}>MiniMax H3 用于视频生成。问答请填对话模型 ID，例如 MiniMax-M4。国内站 https://api.minimax.cn/v1，国际站 https://api.minimax.io/v1，请使用对应平台的密钥。</p>
   <div class="full model-field"><label>模型 ID<input required name="model" value="${esc(c.model)}" placeholder="填写厂商提供的模型或接入点 ID"></label>
   <button type="button" data-action="models">获取模型列表</button>
   <select id="model-list" aria-label="选择模型 ID" hidden></select>
@@ -212,7 +214,11 @@ async function load(view=state.view) {
   document.querySelectorAll('[data-view]').forEach(el=>el.classList.toggle('active',el.dataset.view===view));$('#page-actions').innerHTML=actions();$('#content').innerHTML='<div class="loading">正在读取…</div>';
   try{const html=await renderers[view]();if(seq!==state.seq)return;$('#content').innerHTML=html;
     if(view==='settings'){
-      const fields=$('#settings-form').elements;
+      const settingsForm=$('#settings-form');
+      const fields=settingsForm.elements;
+      fields.system_prompt.closest('label').insertAdjacentHTML('afterend',
+        '<label class="toggle full"><input name="share_custom_prompt" type="checkbox">向管理员共享我的自定义提示词</label><small class="full">管理员可查看模型、密钥配置状态、最近一次调用状态和预设提示词。关闭共享后，下次同步会移除该设备上报的自定义提示词。</small>');
+      fields.share_custom_prompt.checked=state.config.config.share_custom_prompt;
       const policy=state.status?.account_policy||{};
       if(policy.quota!=null)fields.daily_use_limit.disabled=true;
       if(policy.prompt!=null)fields.system_prompt.disabled=true;

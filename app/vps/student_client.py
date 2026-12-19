@@ -140,6 +140,9 @@ def save_model(profile,password,token,fields):
         raise ValueError("请填写有效的 HTTPS 模型地址。")
     base=url._replace(netloc=url.netloc.lower(),path=url.path.rstrip("/")).geturl()
     model=str(fields.get("model","")).strip() or PROVIDERS[provider][2]
+    from .catalog import MINIMAX_HINT, unsupported_chat_model
+    if unsupported_chat_model(provider, model):
+        raise ValueError(MINIMAX_HINT)
     if not model or len(model)>256 or urlsplit(base).scheme!="https":
         raise ValueError("请填写模型 ID 和有效的 HTTPS 模型地址。")
     body=dict(school=profile["school"],username=profile["username"],revision=profile["revision"],

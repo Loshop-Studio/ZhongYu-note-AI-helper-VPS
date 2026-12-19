@@ -87,6 +87,38 @@ def setup(data, nickname):
     atomic_json(Path(data)/"device.json",reg)
 
 
+def runtime_info(data):
+    from . import edition
+    from .settings import load_config, load_key, ConfigError
+    cfg = load_config(data)
+    try:
+        key = load_key(data)
+    except (ConfigError, ValueError, OSError):
+        key = ""
+    def clean(value):
+        if key:
+            value = value.replace(key, "[已隐藏]")
+        return re.sub(r"(?i)(?:sk-|bearer\s+|api[_ -]?key\s*[:=]\s*)[!-~]{8,}", "[已隐藏]", value)
+    prompt = cfg["system_prompt"]
+    if policy(data).get("prompt") is not None:
+        source = "admin"
+    elif prompt == edition.PROMPT:
+        source = "preset"
+    elif cfg["share_custom_prompt"]:
+        source = "custom"
+    else:
+        source = "private"
+    info = dict(provider=cfg["provider"], model=clean(cfg["model"])[:256],
+                key_set=bool(key), source=source,
+                prompt=clean(prompt)[:12000] if source != "private" else None)
+    last = read(data, "model-call.json")
+    if (isinstance(last,dict) and last.get("provider")==cfg["provider"] and last.get("model")==cfg["model"]
+            and re.fullmatch(r"ok|http_[1-5]\d\d|minimax_\d{4}|invalid_model|unsupported_model|network_error|invalid_json|empty_answer|daily_limit", str(last.get("result")))
+            and type(last.get("at")) is int):
+        info.update(result=last["result"], at=last["at"])
+    return info
+
+
 def sync(data):
     from .provider import NoRedirect
     from .admin import AdminApp
@@ -103,11 +135,16 @@ def sync(data):
                  phase=s["phase"] if s["phase"] in STATES else "unknown")
     payload.update(school=reg["school"],username=reg["username"],local_dev=offline(data))
     payload["applied"]=old.get("revision",0)
+    payload["runtime"]=runtime_info(data)
     if payload["local_dev"]:
         from .edition import grant
         proof=grant(data)
         payload["offline_proof"]={k:proof[k] for k in ("code","signature")}
-    request=Request(URL,json.dumps(payload).encode(),headers={"Content-Type":"application/json",
+    raw = json.dumps(payload, ensure_ascii=False).encode()
+    if len(raw)>65536:
+        payload["runtime"].update(prompt=None, source="private")
+        raw = json.dumps(payload, ensure_ascii=False).encode()
+    request=Request(URL,raw,headers={"Content-Type":"application/json",
                      "User-Agent":"ZhongYuNoteAI/"+VERSION,"X-ZY-Device":reg["secret"]})
     with build_opener(NoRedirect()).open(request,timeout=12) as res:
         lease=json.loads(res.read(100000))
