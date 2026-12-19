@@ -168,6 +168,7 @@ def sync(data, classroom=False):
 
 def wait_policy(data, stop, deadline):
     from .provider import NoRedirect
+    from .upgrade import VERSION
     reg=read(data,"device.json")
     lease=verified(data)
     if not reg.get("account") or not lease:
@@ -175,7 +176,8 @@ def wait_policy(data, stop, deadline):
         return
     raw=json.dumps({"revision":lease.get("revision",0)}).encode()
     req=Request(URL.rsplit("/",1)[0]+"/device-policy",raw,
-                headers={"Content-Type":"application/json","X-ZY-Device":reg["secret"]})
+                headers={"Content-Type":"application/json","X-ZY-Device":reg["secret"],
+                         "User-Agent":"ZhongYuNoteAI/"+VERSION})
     while not stop.is_set():
         remaining=deadline-time.monotonic()
         if remaining<10:

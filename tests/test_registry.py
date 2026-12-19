@@ -20,6 +20,20 @@ class ReportTests(unittest.TestCase):
             update_config(folder,{"system_prompt":"changed"})
             self.assertFalse(load_config(folder)["share_custom_prompt"])
 
+    def test_device_requests_identify_the_client(self):
+        import threading
+        from vps import student_client,upgrade
+        with patch.object(registry,"read",return_value={"secret":"test","account":"test"}), \
+                patch.object(registry,"verified",return_value={"revision":1}), \
+                patch.object(registry,"build_opener") as opener:
+            opener.return_value.open.return_value.__enter__.return_value.read.return_value=b'{"changed":true}'
+            registry.wait_policy(Path("."),threading.Event(),time.monotonic()+60)
+            self.assertEqual(opener.return_value.open.call_args.args[0].get_header("User-agent"),"ZhongYuNoteAI/"+upgrade.VERSION)
+        with patch.object(student_client,"build_opener") as opener:
+            opener.return_value.open.return_value.__enter__.return_value.read.return_value=b'{}'
+            student_client.post(student_client.PORTAL+"heartbeat",{})
+            self.assertEqual(opener.return_value.open.call_args.args[0].get_header("User-agent"),"ZhongYuNoteAI/"+upgrade.VERSION)
+
     def test_client_type_distinguishes_worker_modes(self):
         with patch.object(registry.os, "name", "nt"):
             self.assertEqual(registry.client_type(), "windows")

@@ -25,6 +25,9 @@ class TemporaryError(ValueError):
 
 def post(url, body, token=None, timeout=22):
     headers = {"Accept":"application/json", "Content-Type":"application/json"}
+    if url.startswith(PORTAL):
+        from .upgrade import VERSION
+        headers["User-Agent"] = "ZhongYuNoteAI/"+VERSION
     if token:
         headers["Authorization"] = "Bearer " + token
     request = Request(url, json.dumps(body).encode(), headers)
