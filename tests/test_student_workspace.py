@@ -60,6 +60,49 @@ class StudentWorkspace(unittest.TestCase):
     def profile(self,name):
         return saved(name)
 
+    def test_hub_restart_with_poll_in_progress(self):
+        from windows_hub import Hub
+        from vps.settings import credentials_lock,student_link
+        profile=saved("A")
+        self.profile=lambda name:profile
+        first=Hub(self.root)
+        self.assertEqual(Browser(first).login("A"),303)
+        key=next(iter(first.names()))
+        folder=self.root/"users"/key
+        old=student_link(folder)
+        atomic_json(folder/"student-link.json",dict(old,needs_login=True,token="expired"))
+        restarted=Hub(self.root)
+        b=Browser(restarted)
+        with credentials_lock(folder):
+            self.assertEqual(b.login("A"),303)
+            self.assertIn("A-model",b.req("/")[1])
+            self.assertEqual(student_link(folder),old)
+            self.assertEqual(list(restarted.names()),[key])
+            self.profile=lambda name:saved(name,revision=2)
+            self.assertEqual(b.login("A"),409)
+            self.assertEqual(student_link(folder),old)
+        self.assertEqual(b.login("A"),303)
+        self.assertEqual(student_link(folder)["revision"],2)
+
+    def test_hub_boot_health_and_recovery(self):
+        import hub_boot
+        import xml.etree.ElementTree as ET
+        from windows_hub import Hub
+        xml=ET.fromstring(hub_boot.task_xml("C:\\ZhongYuHub.exe"))
+        def value(path):
+            return xml.findtext(path,namespaces={"":hub_boot.NS})
+        self.assertEqual(value("Triggers/BootTrigger/Repetition/Interval"),"PT5M")
+        self.assertEqual(value("Triggers/LogonTrigger/Enabled"),"true")
+        self.assertEqual(value("Settings/MultipleInstancesPolicy"),"IgnoreNew")
+        self.assertEqual(value("Principals/Principal/UserId"),"S-1-5-19")
+        self.assertEqual(Browser(Hub(self.root)).req("/healthz"),(200,hub_boot.HEALTH.decode()))
+        with patch.object(hub_boot.subprocess,"run") as run,patch.object(hub_boot,"ready",side_effect=[True,False,True,False]):
+            self.assertTrue(hub_boot.ensure_started())
+            run.assert_not_called()
+            self.assertTrue(hub_boot.ensure_started())
+            run.assert_called_once()
+            self.assertFalse(hub_boot.ensure_started(timeout=0))
+
     def test_one_public_login(self):
         for path in ("/student","/student/","/api/student/connect","/admin","/api/auth/login"):
             self.assertEqual(self.a.req(path)[0],410)

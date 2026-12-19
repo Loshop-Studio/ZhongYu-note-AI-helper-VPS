@@ -12,7 +12,7 @@ import time
 from urllib.parse import urlsplit
 
 from . import registry, student_client as cloud
-from .settings import (atomic_json, credentials_lock, has_credentials, load_credentials,
+from .settings import (atomic_json, configuration_lock, credentials_lock, has_credentials, load_credentials,
                        load_config, student_link, update_config)
 from .state import Store
 
@@ -81,23 +81,46 @@ def account_key(school,name):
     return hashlib.sha256(json.dumps([school,name]).encode()).hexdigest()
 
 
+def refresh_session(folder,link):
+    # Login and model decryption have already succeeded. Only rotate session
+    # metadata if the running worker will see identical credentials and model.
+    with configuration_lock(folder):
+        current=student_link(folder)
+        if not current or any(current.get(k)!=link[k] for k in ("credentials","salt","model","revision")):
+            return False
+        atomic_json(folder/"student-link.json",{k:v for k,v in link.items() if k!="initial_prompt"})
+        return True
+
+
+def apply_prompt(folder,link):
+    initial=link.pop("initial_prompt",None)
+    if initial:
+        from . import account_prompt
+        packet,stamp=account_prompt.prepare(folder,link["salt"])
+        if initial.get("revision") and ("text" not in packet or packet["revision"]==0):
+            account_prompt.apply(folder,stamp,initial)
+
+
 def apply_link(app,folder,link):
     root=app.data_dir
-    with credentials_lock(folder,exclusive=True):
-        identity=link["credentials"]
-        if matches(folder,identity["apiBase"],identity["userName"]):
-            identity["apiBase"]=load_credentials(folder)["apiBase"]
+    identity=link["credentials"]
+    if matches(folder,identity["apiBase"],identity["userName"]):
+        identity["apiBase"]=load_credentials(folder)["apiBase"]
+    hub=hasattr(app,"names")
+    if hub and refresh_session(folder,link):
+        apply_prompt(folder,link)
+        if not load_config(folder)["worker_enabled"]:
+            update_config(folder,{"worker_enabled":True})
+        (folder/"wake.request").touch()
+        return
+    with credentials_lock(folder,exclusive=True,blocking=not hub):
         changes={"worker_enabled":True}
         if folder!=root and not (folder/"ai_config.json").exists():
             host_config=load_config(root)
             changes.update({k:host_config[k] for k in ("font_regular","font_bold","font_symbols") if host_config[k]})
-        initial=link.pop("initial_prompt",None)
-        if initial:
-            from . import account_prompt
-            packet,stamp=account_prompt.prepare(folder,link["salt"])
-            if initial.get("revision") and ("text" not in packet or packet["revision"]==0):
-                account_prompt.apply(folder,stamp,initial)
-        atomic_json(folder/"student-link.json",link)
+        apply_prompt(folder,link)
+        with configuration_lock(folder):
+            atomic_json(folder/"student-link.json",link)
         registry.setup(folder,registry.read(folder,"device.json").get("name") or link["credentials"]["userName"])
         update_config(folder,changes)
         (folder/"wake.request").touch()
@@ -206,7 +229,7 @@ def heartbeat(folder):
             cloud.post(cloud.PORTAL+"heartbeat",{"phase":"error"},link["token"])
             raise
     if profile or not link.get("activated"):
-        with credentials_lock(folder,exclusive=True,blocking=False):
+        with credentials_lock(folder,exclusive=True,blocking=False), configuration_lock(folder):
             current=student_link(folder)
             if current.get("token")==link["token"] and current["revision"]==link["revision"]:
                 updated["activated"]=True
@@ -229,7 +252,7 @@ def presence(folder,stop):
                     next_personal = time.monotonic() + 60
             heartbeat(folder)
         except cloud.SessionExpired:
-            with credentials_lock(folder,exclusive=True):
+            with configuration_lock(folder):
                 current=student_link(folder)
                 if current and current["token"]==previous.get("token"):
                     atomic_json(folder/"student-link.json",dict(current,needs_login=True))

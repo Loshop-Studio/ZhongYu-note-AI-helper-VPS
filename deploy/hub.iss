@@ -1,7 +1,7 @@
 [Setup]
 AppId=ZhongYuNoteHub
 AppName=中育云笔记多账户管理台
-AppVersion=2.7.7
+AppVersion=2.7.8
 AppPublisher=nickfox395
 DefaultDirName={autopf}\ZhongYuHub
 UsePreviousAppDir=no
@@ -51,7 +51,7 @@ var Code: Integer;
 begin
   if CurStep = ssPostInstall then begin
     if not Exec(ExpandConstant('{app}\ZhongYuHub.exe'), '--install-boot "' + ExpandConstant('{%USERPROFILE}\.zhongyu-hub') + '"', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
-      RaiseException('开机任务注册失败。请关闭正在运行的旧版一体机程序，再以管理员身份重新安装。');
+      RaiseException('开机任务注册失败或服务未就绪。请检查 ZhongYuHub 计划任务和端口 18766 后再覆盖安装。');
     DeleteFile(ExpandConstant('{userstartup}\中育云笔记多账户.lnk'));
   end;
 end;

@@ -1,5 +1,7 @@
 """One loopback admin, isolated account directories and supervised workers."""
 import os
+import logging
+import hub_boot
 from pathlib import Path
 import re
 import sys
@@ -143,6 +145,9 @@ class Hub(AdminApp):
 
     def __call__(self,env,start_response):
         path=env["PATH_INFO"]
+        if path=="/healthz" and env.get("REQUEST_METHOD")=="GET" and env.get("HTTP_HOST")==self.host:
+            start_response("200 OK",[("Content-Type","text/plain"),("Cache-Control","no-store")])
+            return [hub_boot.HEALTH]
         m=re.fullmatch("/u/([a-f0-9]{32})(/.*)",path)
         if m and m[1] in self.names() and not self.names()[m[1]]["archived"]:
             if m[2].startswith(("/api/student/","/student","/me/")):
@@ -158,26 +163,33 @@ class Hub(AdminApp):
         return [b'{"error":"Account unavailable"}']
 
     def supervise(self,stop):
-        import logging
         while not stop.is_set():
             with self.lock:
-                for key,v in self.names().items():
-                    folder=self.data_dir/"users"/key
-                    child=self.running.get(key)
-                    if child and child.poll() is None:
-                        if v["archived"] and not child.stdin.closed:
-                            child.stdin.close()
-                        continue
-                    if v["archived"] or not has_credentials(folder):
-                        continue
-                    cmd=[sys.executable]+([] if getattr(sys,"frozen",False) else [__file__])
+                try:
+                    accounts=self.names()
+                except (OSError,ValueError) as exc:
+                    logging.error("account list unavailable: %s",type(exc).__name__)
+                    accounts={}
+                for key,v in accounts.items():
                     try:
-                        self.running[key]=subprocess.Popen(cmd+["--worker"],stdin=subprocess.PIPE,
-                            stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,creationflags=0x08000000,
-                            env=dict(os.environ,ZY_DATA_DIR=str(folder)))
-                    except OSError:
-                        logging.error("worker launch failed")
+                        self.supervise_account(key,v)
+                    except Exception as exc:
+                        logging.error("worker launch failed: %s",type(exc).__name__)
             stop.wait(5)
+
+    def supervise_account(self,key,v):
+        folder=self.data_dir/"users"/key
+        child=self.running.get(key)
+        if child and child.poll() is None:
+            if v["archived"] and not child.stdin.closed:
+                child.stdin.close()
+            return
+        if v["archived"] or not has_credentials(folder):
+            return
+        cmd=[sys.executable]+([] if getattr(sys,"frozen",False) else [__file__])
+        self.running[key]=subprocess.Popen(cmd+["--worker"],stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,creationflags=0x08000000,
+            env=dict(os.environ,ZY_DATA_DIR=str(folder)))
 
 
 def main():
@@ -195,17 +207,26 @@ def main():
             stop.set()
         threading.Thread(target=watch_parent,daemon=True).start()
         return ai_worker.main([],stop,classroom=True)
-    import hub_boot
     if "--install-boot" in sys.argv:
         legacy=Path(sys.argv[sys.argv.index("--install-boot")+1])
         return hub_boot.install(legacy)
     boot="--boot-service" in sys.argv
     installed=hub_boot.machine_dir()/"data"
     if "--open" in sys.argv:
-        webbrowser.open(ORIGIN)
+        if hub_boot.ensure_started(timeout=15):
+            webbrowser.open(ORIGIN)
+        else:
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(None,
+                "一体机服务未就绪。请检查计划任务 ZhongYuHub 和端口 18766 是否被占用。"
+                "如任务缺失，请以管理员身份覆盖安装一体机版。","中育学习助手",0x30)
         return
     data=installed if boot else Path(os.environ.get("ZY_HUB_DIR") or (installed if installed.exists() else Path.home()/".zhongyu-hub"))
     data.mkdir(parents=True,exist_ok=True)
+    if boot:
+        from logging.handlers import RotatingFileHandler
+        logging.basicConfig(handlers=[RotatingFileHandler(data/"hub.log",maxBytes=131072,backupCount=1)],
+                            format="%(asctime)s %(levelname)s %(message)s",level=logging.WARNING)
     admin.COOKIE="zy_hub"
     app=Hub(data)
     if "--open-setup" in sys.argv:
@@ -236,4 +257,10 @@ def main():
 
 
 if __name__=="__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except Exception as exc:
+        if "--boot-service" not in sys.argv:
+            raise
+        logging.error("hub startup failed: %s code=%s",type(exc).__name__,getattr(exc,"winerror",None))
+        raise SystemExit(1)

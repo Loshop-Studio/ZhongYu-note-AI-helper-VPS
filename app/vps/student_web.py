@@ -268,6 +268,9 @@ def serve(app,env,start):
             status=303
         else:
             raise HTTPError(405,"请求方法无效。")
+    except BlockingIOError:
+        status=409
+        body=page("账号正在同步",'<p>后台正在处理此账号，请稍后重试。无需删除已保存的账号。</p><a href="/">返回我的助手</a>')
     except (ValueError,HTTPError,KeyError) as exc:
         status=exc.status if isinstance(exc,HTTPError) else 400
         message=exc.message if isinstance(exc,HTTPError) else str(exc) if isinstance(exc,ValueError) else "表单缺少必要字段。"

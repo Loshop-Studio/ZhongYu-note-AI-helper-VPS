@@ -4,6 +4,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
@@ -23,7 +25,10 @@ def task_xml(executable):
         node.text=text
         return node
     triggers=add(root,"Triggers")
-    add(add(triggers,"BootTrigger"),"Enabled","true")
+    boot=add(triggers,"BootTrigger")
+    add(add(boot,"Repetition"),"Interval","PT5M")
+    add(boot,"Enabled","true")
+    add(add(triggers,"LogonTrigger"),"Enabled","true")
     principal=add(add(root,"Principals"),"Principal",id="Service")
     add(principal,"UserId","S-1-5-19")
     add(principal,"RunLevel","LeastPrivilege")
@@ -47,6 +52,38 @@ def protected(path):
                     "*S-1-5-32-544:(OI)(CI)F","*S-1-5-19:(OI)(CI)M"],check=True)
 
 
+HEALTH=b"ZhongYuHub:ready"
+
+
+def ready():
+    conn=HTTPConnection("127.0.0.1",18766,timeout=1)
+    try:
+        conn.request("GET","/healthz")
+        reply=conn.getresponse()
+        return reply.status==200 and reply.read(64)==HEALTH
+    except (OSError, HTTPException):
+        return False
+    finally:
+        conn.close()
+
+
+def ensure_started(timeout=35):
+    if ready():
+        return True
+    # A standard user may only be able to wait for the automatic trigger.
+    try:
+        subprocess.run(["schtasks","/Run","/TN",NAME],timeout=8,
+                       stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    except (OSError,subprocess.TimeoutExpired):
+        pass
+    deadline=time.monotonic()+timeout
+    while time.monotonic()<deadline:
+        if ready():
+            return True
+        time.sleep(.5)
+    return False
+
+
 def install(legacy):
     from vps.state import instance_lock
     data=machine_dir()
@@ -62,4 +99,5 @@ def install(legacy):
         xml=Path(temporary)/"task.xml"
         xml.write_bytes(task_xml(Path(sys.executable).resolve()))
         subprocess.run(["schtasks","/Create","/TN",NAME,"/XML",str(xml),"/F"],check=True)
-    subprocess.run(["schtasks","/Run","/TN",NAME],check=True)
+    if not ensure_started():
+        raise RuntimeError("ZhongYuHub did not become ready on 127.0.0.1:18766")
