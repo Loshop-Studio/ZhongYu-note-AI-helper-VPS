@@ -33,6 +33,7 @@ DEFAULTS = {
     "max_tokens": 4000,
     "thinking": "off",
     "web_search": True,
+    "notebook_mode": True,
     "model": "deepseek-flash",
     "deepseek_base_url": "https://api.deepseek.com",
     "request_timeout_seconds": 120,
@@ -156,7 +157,7 @@ def validate(config):
         value = config[key]
         if type(value) is not int or not low <= value <= high:
             raise ConfigError(f"{key} 必须为 {low}～{high} 的整数")
-    for key in ("create_folder", "ignore_existing_on_first_run", "web_search", "worker_enabled", "share_custom_prompt"):
+    for key in ("create_folder", "ignore_existing_on_first_run", "web_search", "notebook_mode", "worker_enabled", "share_custom_prompt"):
         if type(config[key]) is not bool:
             raise ConfigError(key + " 必须为 true 或 false")
     if config["thinking"] not in ("off", "low", "high", "max"):

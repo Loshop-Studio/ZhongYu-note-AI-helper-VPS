@@ -92,3 +92,27 @@ def decode(kind, result):
         limited = result.get("status")=="incomplete"
     return {"choices":[{"message":{"content":"\n".join(texts)},"finish_reason":"length" if limited else "stop"}],
             "usage":usage}
+
+
+def sources(kind, result):
+    """Collect only citations returned by the service, never URLs guessed from prose."""
+    if not isinstance(result, dict):
+        return []
+    try:
+        if kind == "openai":
+            entries = [a for o in result["output"] if o.get("type")=="message"
+                       for p in o.get("content",[]) for a in p.get("annotations",[])
+                       if a.get("type")=="url_citation"]
+        elif kind == "gemini":
+            entries = [c["web"] for c in result["candidates"][0]["groundingMetadata"]["groundingChunks"]
+                       if "web" in c]
+        else:
+            entries = result["search_info"]["search_results"]
+        found = {}
+        for r in entries:
+            url = str(r.get("url") or r.get("uri") or "")
+            if url.startswith(("https://","http://")) and len(url)<=2048:
+                found[url] = dict(url=url,title=str(r.get("title") or "")[:250])
+        return list(found.values())[:5]
+    except (KeyError, IndexError, TypeError, AttributeError):
+        return []

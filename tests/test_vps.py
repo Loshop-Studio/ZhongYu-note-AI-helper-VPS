@@ -89,7 +89,7 @@ class Base(unittest.TestCase):
         license_patch = patch("vps.edition.developer", return_value=True)
         license_patch.start()
         self.addCleanup(license_patch.stop)
-        self.config = dict(DEFAULTS, daily_use_limit=6, ignore_existing_on_first_run=False)
+        self.config = dict(DEFAULTS, notebook_mode=False, daily_use_limit=6, ignore_existing_on_first_run=False)
         atomic_json(self.data / "ai_config.json", self.config)
         atomic_json(self.data / "zy_credentials.json", {
             "userName": "offline-test", "password": "not-a-real-password", "apiBase": "https://notes.example.invalid"})

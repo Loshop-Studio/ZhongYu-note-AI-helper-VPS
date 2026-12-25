@@ -105,7 +105,7 @@ class Archive:
 
     def current_folder_session(self):
         sub = self.meta("current_folder")
-        return self.session(int(self.meta("session:"+sub))) if sub else {"id":None,"title":"请先在平板新建会话文件夹"}
+        return self.session(int(self.meta("session:"+sub))) if sub else {"id":None,"title":"请先在平板新建会话笔记"}
 
     def session(self, number):
         row = self.db.execute('SELECT * FROM sessions WHERE id=?', (number,)).fetchone()
@@ -131,7 +131,7 @@ class Archive:
                 db.execute("UPDATE jobs SET session_id=? WHERE folder=? AND session_id IS NULL", (number,folder))
                 for prefix in ("session:","label:","rename:"):
                     db.execute("DELETE FROM meta WHERE key=?", (prefix+folder,))
-            for table in ("note_renames","pages","command_receipts","illustrations"):
+            for table in ("note_renames","pages","command_receipts","illustrations","page_jobs"):
                 db.execute(f"DELETE FROM {table} WHERE job_id IN (SELECT id FROM jobs WHERE session_id=?)", (number,))
             if self.meta("search_index") == "trigram":
                 db.execute("""INSERT INTO exchange_fts(exchange_fts,rowid,question,answer)
@@ -167,7 +167,7 @@ class Archive:
             elif action == 'switch':
                 row = self.session(int(value))
                 if self.db.execute("SELECT 1 FROM meta WHERE key LIKE 'session:%' AND value=?", (str(row['id']),)).fetchone():
-                    raise ValueError("请在该会话对应的子文件夹中继续提问")
+                    raise ValueError("请回到该会话的笔记继续提问")
                 self.db.execute('UPDATE meta SET value=? WHERE key=?', (str(row['id']), 'active_session'))
                 answer = f"已切换到会话 {row['id']}：{row['title']}。"
             elif action == 'clear':
@@ -222,7 +222,7 @@ class Archive:
         chosen, size = [], 0
         for row in rows:
             transcribed = json.loads(row[2] or "{}").get("page_question","")
-            row = (row[0]+("\n"+transcribed if transcribed else ""),row[1])
+            row = (row[0]+("\n"+transcribed if transcribed and transcribed != row[0] else ""),row[1])
             cost = len(row[0]) + len(row[1])
             if size + cost > chars:
                 break

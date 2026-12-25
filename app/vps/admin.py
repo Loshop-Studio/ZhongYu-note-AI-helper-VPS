@@ -386,7 +386,7 @@ class AdminApp:
             action = body.get('action')
             with self.store(write=True) as store:
                 if action in ("new","switch"):
-                    raise HTTPError(400, "请在平板新建或打开会话文件夹。")
+                    raise HTTPError(400, "请在平板新建或打开对应的笔记。")
                 else:
                     number = self.integer(body.get('id'), default=0)
                     store.session(number)

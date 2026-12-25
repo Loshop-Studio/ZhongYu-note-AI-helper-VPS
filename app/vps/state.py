@@ -59,6 +59,9 @@ class Store(Archive):
                 question TEXT NOT NULL, status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
                 next_try REAL NOT NULL DEFAULT 0, created REAL NOT NULL, error TEXT);
             CREATE INDEX IF NOT EXISTS jobs_pending ON jobs(folder, status, next_try);
+            CREATE TABLE IF NOT EXISTS page_jobs (
+                job_id TEXT PRIMARY KEY REFERENCES jobs(id), page_name TEXT NOT NULL,
+                stamp TEXT NOT NULL, title TEXT, publish_version INTEGER, publish_name TEXT);
             CREATE TABLE IF NOT EXISTS note_renames (
                 job_id TEXT PRIMARY KEY REFERENCES jobs(id), title TEXT NOT NULL,
                 fingerprint TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0);
@@ -154,6 +157,11 @@ class Store(Archive):
                             (job["id"], 1, f"AI回复-{question}",
                              json.dumps({"pages": pages}, ensure_ascii=False)))
             self.db.execute("UPDATE jobs SET status='ready',error=NULL WHERE id=?", (job["id"],))
+            if job["folder"].startswith("note:") and isinstance(job, dict):
+                if job.get("page_title"):
+                    self.db.execute("UPDATE page_jobs SET title=? WHERE job_id=?", (job["page_title"],job["id"]))
+                if job.get("transcript"):
+                    self.db.execute("UPDATE exchanges SET question=? WHERE job_id=?", (job["transcript"],job["id"]))
             if isinstance(job, dict) and job.get("topic"):
                 self.db.execute("UPDATE exchanges SET question=? WHERE job_id=?", (question,job["id"]))
                 if job.get("rename_stamp"):

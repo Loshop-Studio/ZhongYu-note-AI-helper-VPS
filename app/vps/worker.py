@@ -8,7 +8,7 @@ from pathlib import Path
 import tempfile
 import time
 from .clock import ZoneInfo
-from . import account_usage
+from . import account_usage, notebooks
 
 from .titles import folder_placeholder, placeholder, topic, reconcile
 from .channel import Channel, active_folders, is_question
@@ -21,9 +21,9 @@ from .settings import (atomic_json, config_revision, configuration_lock, credent
 LOG = logging.getLogger("zhongyu.ai")
 HELP = """中育云笔记 AI 助手
 
-在助手目录新建一级会话文件夹，进入后新建笔记提问。回复保存在同一文件夹。
+默认在助手目录直接新建笔记，在新页提问，回答会追加到笔记末尾。
 分发版每日 10 次，开发版可设置（含指令），超额消息静默跳过，零点恢复额度。
-视觉模型可识别同步页面上的手写和文字。新建子文件夹开启独立对话。
+视觉模型可识别同步页面上的手写和文字。新建笔记开启独立对话。以下标题指令仅用于旧版文件夹模式。
 
 /搜索 问题：搜索网页后整理回答，并列出来源
 /会话列表：列出会话，后接页码可翻页
@@ -179,14 +179,16 @@ class Worker:
         if not account_usage.binding(self.data_dir):
             self.store.silence_excess_pending(self.day(),folder,self.config["daily_use_limit"])
 
-    def prepare(self, job, channel, renderer):
+    def prepare(self, job, channel, renderer, source=None):
         # Read settings for each question, including changes saved during a batch.
         self.config = load_config(self.data_dir)
         apply_timezone(self.config)
         if not self.config["worker_enabled"]:
             return
+        if source and (not self.config["page_vision"] or not self.config["notebook_mode"]):
+            return
         snapshot=None
-        if self.config["page_vision"] and not job["attempts"]:
+        if source is None and self.config["page_vision"] and not job["attempts"]:
             prev=self.store.db.execute("""SELECT e.question,e.metadata FROM exchanges e
                 JOIN jobs j ON j.id=e.job_id WHERE j.folder=? AND j.note_id=? AND e.outcome='success'
                 ORDER BY e.id DESC LIMIT 1""",(job["folder"],job["note_id"])).fetchone()
@@ -202,7 +204,7 @@ class Worker:
             return
         self.silence_excess(job["folder"])
         if job["attempts"] >= self.config["max_attempts"]:
-            text = "该问题连续处理失败，已停止自动重试。请检查服务日志后新建笔记重试。"
+            text = "该问题连续处理失败，已停止自动重试。请检查服务日志后在新页重试。"
             archived = self.store.db.execute('SELECT 1 FROM exchanges WHERE job_id=?', (job['id'],)).fetchone()
             self.store.ready(job, renderer.paginate(text), self.day() if archived else None, text, success=False)
             return
@@ -210,7 +212,11 @@ class Worker:
         try:
             question = job["question"].strip() or "请识别笔记中的问题并讲解相关知识点。"
             child = self.store.meta("session:" + job["folder"])
-            if child and question.replace("／", "/", 1).split()[0] in ("/切换会话","/新对话"):
+            if source:
+                # A notebook title is never a command or a question.
+                question = "请只回答这张新页面上的提问，结合本笔记之前的对话。"
+                answer = None
+            elif child and question.replace("／", "/", 1).split()[0] in ("/切换会话","/新对话"):
                 answer = f"当前文件夹对应独立会话 {child}。请回到助手目录，新建同级文件夹开启新对话。"
             else:
                 answer = self.command(question, job['id'], child)
@@ -226,7 +232,10 @@ class Worker:
                     query = parts[1] if search else question
                     job = self.store.begin_exchange(job, self.day(), self.config['model'])
                     urls, stamp, inserted = [], None, False
-                    if self.config["page_vision"]:
+                    if source:
+                        urls, stamp = source
+                        search = "typed" if self.config["web_search"] else False
+                    elif self.config["page_vision"]:
                         urls, stamp, inserted = snapshot or channel.page_snapshot(job["note_id"],self.config["max_images"])
                     input_title=job["question"]
                     self.store.exchange_images(job['id'], urls)
@@ -236,7 +245,11 @@ class Worker:
                     naming = (child and not search and not self.store.meta("label:" + job["folder"])
                               and folder_placeholder(self.store.meta("rename:" + job["folder"]) or ""))
                     generic = bool(urls) and placeholder(job["question"])
-                    if generic:
+                    if source:
+                        naming = False
+                        if generic:
+                            query += " 首行写“提问标题：”加不超过24字的主题，另起一行回答。"
+                    elif generic:
                         query = ("请先为笔记命名，再按系统要求回答。命名独立于能否回答。"
                                  "只要能清楚读出键入的内容，即使是问候、陈述或不能回答的请求，"
                                  "也要在首行写“提问标题：”加简短名称。短句可直接用原文。"
@@ -254,7 +267,14 @@ class Worker:
                     self.record_model_call("ok")
                     info = getattr(provider, 'last_metadata', {})
                     metadata = dict(info) if isinstance(info, dict) else {}
-                    if naming or generic:
+                    if source:
+                        label = ""
+                        transcript = str(metadata.get("page_question") or "").strip()
+                        if generic:
+                            answer, label, _ = topic(answer, transcript)
+                        job = dict(job, page_title=label, transcript=transcript or label)
+                        metadata["page_id"] = job["id"]
+                    elif naming or generic:
                         answer, label, typed = topic(answer, metadata.get("page_question") if generic else "")
                         if naming and (label or not placeholder(job["question"])):
                             folder_title = label or re.sub(r"[^\w ·-]", "", job["question"]).strip()
@@ -285,7 +305,7 @@ class Worker:
             LOG.warning("generation_failed job=%s code=%s attempt=%d", job["id"][:12], code, attempts)
             if attempts >= self.config["max_attempts"] or (isinstance(exc, ProviderError) and exc.permanent):
                 hint = failure_hint(code, self.config["provider"])
-                text = f"暂时无法完成这个问题（{code}）。\n{hint}\n本条已停止自动重试。修正后请新建笔记。"
+                text = f"暂时无法完成这个问题（{code}）。\n{hint}\n本条已停止自动重试。修正后请在新页重试。"
                 archived = self.store.db.execute('SELECT 1 FROM exchanges WHERE job_id=?', (job['id'],)).fetchone()
                 self.store.ready(job, renderer.paginate(text), self.day() if archived else None, text, success=False)
             else:
@@ -300,12 +320,22 @@ class Worker:
         except OSError:
             LOG.warning("model_status_not_saved")
 
-    def deliver(self, channel, folder, renderer):
+    def deliver(self, channel, folder, renderer, *, available=None, only_job=None):
         rows = self.store.outbox(folder)
         for row in rows:
+            if only_job and only_job != row["job_id"]:
+                continue
+            source = None
+            if folder.startswith("note:"):
+                source = self.store.db.execute("SELECT * FROM page_jobs WHERE job_id=?",
+                                               (row["job_id"],)).fetchone()
+                if available is not None and source["page_name"] not in available:
+                    continue
             self.config = load_config(self.data_dir)
             apply_timezone(self.config)
             if not self.config["worker_enabled"] or self.stop.is_set():
+                return False
+            if source is not None and not self.config["notebook_mode"]:
                 return False
             if not self.admit(row["job_id"],delivery=True):
                 self.store.silence_job(row["job_id"])
@@ -327,13 +357,26 @@ class Worker:
                         path = Path(temp) / f"{page}.png"
                         renderer.render(lines, path, page, len(pages))
                         paths.append(path)
-                    channel.upload(paths, row["name"], folder, row["created"], delivery_key=delivery_key)
+                    if source is not None:
+                        title = notebooks.append(channel, self.config["control_dir"], folder[5:],
+                                                 paths, row["job_id"], source, self.store)
+                        if source["title"] and title == source["title"]:
+                            with self.store.db as db:
+                                db.execute("UPDATE sessions SET title=? WHERE id=?",
+                                           (title, self.store.meta("session:" + folder)))
+                    else:
+                        channel.upload(paths, row["name"], folder, row["created"], delivery_key=delivery_key)
                 self.store.sent(row["job_id"], row["number"])
                 LOG.info("page_sent job=%s page=%d", row["job_id"][:12], row["number"])
+            except notebooks.QuestionChanged:
+                with self.store.db as db:
+                    db.execute("UPDATE jobs SET status='ignored',error='question_changed' WHERE id=?", (row["job_id"],))
+                    db.execute("UPDATE exchanges SET outcome='failed' WHERE job_id=?", (row["job_id"],))
+                LOG.warning("question_changed job=%s", row["job_id"][:12])
             except Exception as exc:
                 LOG.warning("upload_deferred job=%s code=%s", row["job_id"][:12], error_code(exc))
                 return False
-        return not self.store.outbox(folder, 1)
+        return available is not None or only_job is not None or not self.store.outbox(folder, 1)
 
     def cycle(self):
         with credentials_lock(self.data_dir):
@@ -396,6 +439,8 @@ class Worker:
             self.config = update_config(self.data_dir, {"control_dir": folder}, config_revision(self.config))
             LOG.info("folder_binding_updated")
         items = sorted(channel.children(folder),key=lambda n:str(n.get("createTime") or ""))
+        if self.config["notebook_mode"]:
+            return notebooks.cycle(self, channel, renderer, folder, items)
         # Retire the legacy inbox without deleting any cloud notes or exchanges.
         with self.store.db as db:
             db.execute("""UPDATE jobs SET status='ignored',error='root_disabled'

@@ -483,6 +483,46 @@ def editable_page(templates, path):
     return page, image, "image/webp"
 
 
+def upload_page_objects(sts, user_id, today, stamp, custom_file_id, oss_root,
+                        paths, markers, start=0, editable_pages=True, body_image_path=None):
+    """Upload only page objects. The caller guards and publishes the resource manifest."""
+    templates = load_templates()
+    resource_list = []
+    for index, path in enumerate(paths):
+        if editable_pages:
+            page, image, content_type = editable_page(templates, path)
+        else:
+            page = dict(templates)
+            with open(path, "rb") as stream:
+                page[SCREENSHOT_REL] = stream.read()
+            image = page[SCREENSHOT_REL]
+            if body_image_path and os.path.exists(body_image_path):
+                with open(body_image_path, "rb") as stream:
+                    image = stream.read()
+            content_type = "image/jpeg" if image.startswith(b"\xff\xd8") else "image/png"
+        page_hash = markers[index]
+        prefix = f"note_v2/res/{user_id}/{today}/{custom_file_id}/{page_hash}/"
+        page_base = ("/storage/emulated/0/Android/data/com.friday.cloudsnote/userNote/"
+                     f"{user_id}/note/{custom_file_id}/{page_hash}")
+        entries = [(rel, rel, typ, page[rel], "application/octet-stream") for rel, _, typ in TEMPLATE_RESOURCES]
+        entries.append(("res/image/" + IMG_FILENAME, IMG_FILENAME, 0, image, content_type))
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            uploads = [pool.submit(oss_put, sts, prefix + remote, blob, content_type=mime)
+                       for _, remote, _, blob, mime in entries]
+            for upload in uploads:
+                upload.result()
+        for local, remote, typ, blob, mime in entries:
+            resource_list.append({
+                "id": f"{page_base}/{local}", "fileId": custom_file_id, "pageName": page_base,
+                "pageIndex": start + index, "md5": hashlib.md5(blob).hexdigest().upper(),
+                "resourceType": typ, "ossImageUrl": oss_root + prefix + remote,
+                "createTimeStamp": stamp, "updateTimeStamp": stamp,
+                "toBeUploaded": False, "wasDeleted": False,
+            })
+    return resource_list
+
+
 def upload_note_page(cli, image_path, note_name, parent_id="0", progress=print,
                      body_image_path=None, keep_source=False, file_id=None, page_time=None, editable_pages=None):
     """
@@ -526,42 +566,11 @@ def upload_note_page(cli, image_path, note_name, parent_id="0", progress=print,
     payload["fileUrl"] = "%snote_v2/res/%s/%s/%s/" % (oss_root, user_id, today, custom_file_id)
 
     progress("2/5 上传模板文件 …")
-    templates = load_templates()
     first_hash = int((page_time if page_time is not None else now.timestamp()) * 1000)
-    resource_list = []
     paths = editable_pages or [image_path]
-    for index, path in enumerate(paths):
-        if editable_pages:
-            page, image, content_type = editable_page(templates, path)
-        else:
-            page = dict(templates)
-            with open(path, "rb") as stream:
-                page[SCREENSHOT_REL] = stream.read()
-            image = page[SCREENSHOT_REL]
-            if body_image_path and os.path.exists(body_image_path):
-                with open(body_image_path, "rb") as stream:
-                    image = stream.read()
-            content_type = "image/jpeg" if image.startswith(b"\xff\xd8") else "image/png"
-        page_hash = str(first_hash + index)
-        prefix = f"note_v2/res/{user_id}/{today}/{custom_file_id}/{page_hash}/"
-        page_base = ("/storage/emulated/0/Android/data/com.friday.cloudsnote/userNote/"
-                     f"{user_id}/note/{custom_file_id}/{page_hash}")
-        entries = [(rel, rel, typ, page[rel], "application/octet-stream") for rel, _, typ in TEMPLATE_RESOURCES]
-        entries.append(("res/image/" + IMG_FILENAME, IMG_FILENAME, 0, image, content_type))
-        from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(max_workers=3) as pool:
-            uploads = [pool.submit(oss_put, sts, prefix + remote, blob, content_type=mime)
-                       for _, remote, _, blob, mime in entries]
-            for upload in uploads:
-                upload.result()
-        for local, remote, typ, blob, mime in entries:
-            resource_list.append({
-                "id": f"{page_base}/{local}", "fileId": custom_file_id, "pageName": page_base,
-                "pageIndex": index, "md5": hashlib.md5(blob).hexdigest().upper(),
-                "resourceType": typ, "ossImageUrl": oss_root + prefix + remote,
-                "createTimeStamp": stamp, "updateTimeStamp": stamp,
-                "toBeUploaded": False, "wasDeleted": False,
-            })
+    resource_list = upload_page_objects(sts, user_id, today, stamp, custom_file_id, oss_root, paths,
+                                        [str(first_hash + i) for i in range(len(paths))],
+                                        editable_pages=bool(editable_pages), body_image_path=body_image_path)
     progress("4/5 写资源清单 …")
     save_resource_list(cli, resource_list)
 

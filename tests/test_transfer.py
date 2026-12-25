@@ -104,7 +104,36 @@ class TabletRebuild(unittest.TestCase):
             self.assertEqual(self.records[fid],original)
         return load_config(self.data)["control_dir"]
 
+    def test_import_one_session_as_one_book_with_followup(self):
+        def upload(cli, image, name, **options):
+            fid=options["file_id"]
+            self.add_node_checked(fid, options["parent_id"],name)
+            self.resources[fid]=[dict(fileId=fid,id=str(i),pageName="p"+str(i),pageIndex=i,
+                                   resourceType=2,ossImageUrl=f"https://example.invalid/{i}.png")
+                                 for i in range(len(options["editable_pages"]))]
+        with patch("zy_upload.upload_note_page",side_effect=upload) as publish:
+            root=self.run_import()
+            note,=self.children(root)
+            fid=note["fileId"]
+            self.assertEqual(note["fileName"],"光学")
+            self.assertEqual(len(self.resources[fid]),2)
+            self.assertEqual(self.store.meta("session:note:"+fid),str(self.sid))
+            self.assertEqual(self.run_import(),root)
+            publish.assert_called_once()
+            update_config(self.data, {"worker_enabled":True})
+            creds={"apiBase":"https://example.invalid","userName":"test","password":"example"}
+            (self.data/"zy_credentials.json").write_text(json.dumps(creds))
+            worker=Worker(self.data,self.store,threading.Event(),lambda c:self,renderer_factory=FakeRenderer)
+            with patch("vps.worker.load_key",return_value="unused"),patch.object(worker,"prepare") as prepare:
+                self.assertTrue(worker.cycle())
+                prepare.assert_not_called()
+                self.resources[fid].append(dict(self.resources[fid][0],id="2",pageIndex=2,pageName="p2"))
+                self.assertTrue(worker.cycle())
+                prepare.assert_called_once()
+                self.assertEqual(prepare.call_args.args[0]["note_id"],fid)
+
     def test_session_file_new_ids_same_names_retry_and_rebuild_after_deletion(self):
+        update_config(self.data, {"notebook_mode":False})
         def upload(cli, image, name, **options):
             self.assertTrue(image.is_file())
             self.add_node_checked(options["file_id"],options["parent_id"],name)

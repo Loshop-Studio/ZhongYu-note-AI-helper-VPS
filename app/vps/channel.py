@@ -1,4 +1,4 @@
-"""Reuse the upstream ZhongYu protocol, but never scan the root as a task inbox."""
+"""ZhongYu protocol for the dedicated assistant folder and its notes."""
 import hashlib
 import json
 import uuid

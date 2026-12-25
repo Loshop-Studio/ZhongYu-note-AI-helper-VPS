@@ -27,7 +27,7 @@ class Destination:
         slot = "rebuild-id:" + token
         previous = self.store.meta(slot)
         row = self.records.get(previous)
-        if row and previous not in self.source_ids and native.live(row) and not self.store.meta("disabled:" + previous):
+        if row and previous not in self.source_ids and native.live(row) and not self.store.meta("disabled:" + ("note:" if kind=="12" else "") + previous):
             if (row.get("shared") or str(row.get("parentId")) != parent or
                     str(row.get("type")) != kind or row.get("fileName") != name):
                 raise ValueError("上次导入的项目已被移动或改名，请在平板核对：" + name)
@@ -64,11 +64,11 @@ class Destination:
 
     def note(self, parent, key, name, create, verify=None):
         fid, exists = self.allocate(parent, key, name, "12")
+        if exists and self.store.meta("rebuild-verified:" + fid):
+            return fid
         # Even a crash between publishing and completing the import must not turn history into a question.
         self.store.set_meta("restored-note:" + fid, "1")
         if exists:
-            if self.store.meta("rebuild-verified:" + fid):
-                return
             if str(self.records[fid].get("version")) == "0":
                 raise ValueError("上次上传的笔记尚未发布完整，请在平板处理此项后重试：" + name)
             if verify:
@@ -79,6 +79,7 @@ class Destination:
             if not self.records[fid] or not native.live(self.records[fid]):
                 raise ValueError("新笔记尚未出现在目标会话中，请稍后重试：" + name)
         self.store.set_meta("rebuild-verified:" + fid, "1")
+        return fid
 
 
 def restore_native(dest, bundle, manifest, root, resolved, subtree):
@@ -108,14 +109,53 @@ def restore_native(dest, bundle, manifest, root, resolved, subtree):
                     sid = next(iter(by_name[name]))
                 dest.bind(folder, int(sid) if sid else None, name)
         else:
-            dest.note(parent, key, name, lambda fid: native.restore_note(
+            fresh = dest.note(parent, key, name, lambda fid: native.restore_note(
                 dest.channel, bundle, node, fid, parent, user, date),
                 lambda fid: native.verify_resources(dest.channel.cli, fid, node["resources"]))
+            if parent == root:
+                prior = dest.store.meta("session:note:" + old)
+                sid = by_folder.get("note:" + old) or by_original_session.get(prior, prior)
+                if sid:
+                    dest.bind("note:" + fresh, int(sid), name)
+
+
+def restore_book(dest, root, sid, doc, renderer, stage):
+    """Rebuild a transcript as a single new book, never edit the old note."""
+    title = doc["session"]["title"]
+    def upload(fid):
+        with tempfile.TemporaryDirectory(dir=stage) as tmp:
+            paths = []
+            rows = dest.store.db.execute("SELECT * FROM exchanges WHERE session_id=? ORDER BY id", (sid,))
+            for item, row in zip(doc["exchanges"], rows):
+                question = item["question"]
+                transcript = item["metadata"].get("page_question")
+                if isinstance(transcript, str) and transcript and transcript != question:
+                    question += "\n\n" + transcript
+                for text, image in ((question, None), (item["answer"], transfer.cached(dest.store.db, row))):
+                    if not text:
+                        continue
+                    renderer.cached_image = image
+                    pages = renderer.paginate(text)
+                    for number, lines in enumerate(pages, 1):
+                        path = Path(tmp) / ("%d.png" % len(paths))
+                        renderer.render(lines, path, number, len(pages))
+                        paths.append(path)
+            if not paths:
+                renderer.cached_image = None
+                paths.append(Path(tmp) / "title.png")
+                renderer.render(renderer.paginate(title)[0], paths[0], 1, 1)
+            zy_upload.upload_note_page(dest.channel.cli, paths[0], title, parent_id=root, file_id=fid,
+                                       editable_pages=paths, keep_source=True, progress=lambda *_: None)
+    fid = dest.note(root, ["notebook", sid], title, upload)
+    dest.bind("note:" + fid, sid, title)
 
 
 def restore_transcripts(dest, resolved, root, config, stage):
     renderer = Renderer(dict(config, reply_images=False))
     for doc, sid in resolved:
+        if config["notebook_mode"]:
+            restore_book(dest, root, sid, doc, renderer, stage)
+            continue
         title = doc["session"]["title"]
         folder = dest.folder(root, ["session", sid], title, conversation=True)
         dest.bind(folder, sid, title)

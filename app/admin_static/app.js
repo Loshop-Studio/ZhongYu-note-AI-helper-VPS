@@ -11,7 +11,7 @@ if (activation) history.replaceState(null, '', location.pathname);
 const views = {
   overview:['总览','OVERVIEW','助手总览','查看运行情况，继续上一次思考。'],
   history:['历史记录','HISTORY','历史记录','搜索和回看完整问答，历史不会因清空记忆而消失。'],
-  sessions:['会话管理','CONVERSATIONS','学习会话','当前会话是最新建的文件夹。回到旧文件夹提问即可继续原对话。'],
+  sessions:['会话管理','CONVERSATIONS','学习会话','当前会话是最新建的笔记。打开原笔记，新增一页即可追问。'],
   settings:['助手设置','PREFERENCES','助手设置','配置将在下一轮处理时生效，正在进行的任务会先完成。'],
   files:['备份与导出','YOUR DATA','备份与导出','下载完整对话或数据库备份，保留自己的学习积累。']
 };
@@ -63,7 +63,7 @@ async function overview() {
     ['历史问答',s.history_count,'长期保存，随时回看','▤'],[s.shared_usage?'账号今日使用':'今日使用',s.daily_uses,`每日最多 ${s.daily_use_limit} 条，含指令`,'▱'],['今日请求',requests,`每日上限 ${s.request_limit} 次`,'↗'],['待完成任务',(s.jobs.pending||0)+(s.jobs.ready||0),'包含待生成与待回传','◷']
   ].map(([t,n,h,i])=>`<div class="card"><div class="stat-head"><span>${t}</span><span class="stat-icon">${i}</span></div><div class="stat-value">${n}</div><div class="stat-foot">${esc(h)}</div></div>`).join('')}</div>
   <div class="grid-main"><section class="card"><div class="card-header"><h2>使用趋势</h2><small>最近 14 天</small></div>${chart(s.daily_requests)}<div class="chart-label"><i></i>模型生成与搜索请求尝试次数，非费用金额</div></section><section class="card"><div class="card-header"><h2>助手状态</h2><span class="pill ${phaseLabel(s)[1]}">${phaseLabel(s)[0]}</span></div>${[['当前模型',s.model],['检查间隔',s.poll_seconds+' 秒'],['最近云端扫描',date(s.last_poll)],['当前会话',s.active_session.title]].map(([k,v])=>`<div class="info-row"><span>${esc(k)}</span><span>${esc(v)}</span></div>`).join('')}${s.last_error?`<p class="error">最近错误：${esc(s.last_error)}</p>`:''}</section></div>
-  <section class="card records"><div class="card-header record"><h2>最近的思考</h2><a href="#history">全部记录 →</a></div>${recent.items.slice(0,3).map(record).join('')||empty('还没有问答记录','先在助手目录新建一级文件夹，再在里面新建笔记提问。')}</section><div class="note">历史长期保留；模型只读取提问所在会话中有限长度的上下文。云机器暂停期间，助手无法处理新笔记。</div>`;
+  <section class="card records"><div class="card-header record"><h2>最近的思考</h2><a href="#history">全部记录 →</a></div>${recent.items.slice(0,3).map(record).join('')||empty('还没有问答记录','在助手目录新建笔记，把问题写在第一页并同步。')}</section><div class="note">历史长期保留；模型只读取提问所在会话中有限长度的上下文。云机器暂停期间，助手无法处理新笔记。</div>`;
 }
 async function historyView() {
   const params=new URLSearchParams({q:state.q,page:state.page});if(state.session)params.set('session',state.session);
@@ -74,7 +74,7 @@ function pager(page,size,total,kind){return `<div class="pagination"><span>第 $
 const selectedSessions=new Set();
 async function sessionsView() {
   const data=await api('/api/sessions?page='+state.sessionPage);
-  if(!data.total)return empty('还没有会话','在平板的助手目录中新建一级文件夹即可开始。');
+  if(!data.total)return empty('还没有会话','在平板的助手目录中新建一本笔记即可开始。');
   return `<div class="toolbar"><button data-action="export-selected">导出所选会话</button><button data-action="select-page">全选本页</button><span id="selected-count">已选 ${selectedSessions.size} 个</span></div><div class="session-grid">${data.items.map(s=>`<section class="card session-card ${s.id===data.active_id?'current':''}"><div class="session-top"><label><input type="checkbox" data-session="${s.id}" ${selectedSessions.has(s.id)?"checked":""}> 会话 #${s.id}</label>${s.id===data.active_id?'<span class="pill">当前会话</span>':'<span>▱</span>'}</div><h2>${esc(s.title)}</h2><p class="hint">${s.turns} 轮问答 · 创建于 ${date(s.created)}</p><div class="actions"><button class="subtle" data-action="session-history" data-id="${s.id}">查看记录</button><button data-action="rename" data-id="${s.id}" data-title="${esc(s.title)}">重命名</button><button data-action="export" data-id="${s.id}">导出</button><button class="text-button" data-action="clear-context" data-id="${s.id}">清空模型记忆</button><button class="delete-session" data-action="delete-session" data-id="${s.id}" data-title="${esc(s.title)}">删除会话</button></div></section>`).join('')}</div>${pager(data.page,10,data.total,'sessions')}`;
 }
 const numericFields={poll_interval_seconds:['检查间隔（秒）',15,3600],max_jobs_per_poll:['每轮最多处理任务',1,20],max_attempts:['失败最多尝试次数',1,10],max_ai_requests_per_day:['每日模型请求上限',1,10000],daily_use_limit:['每日使用上限（条，含指令）',1,10000],max_tokens:['单次输出上限（token）',200,8192],request_timeout_seconds:['请求超时（秒）',10,300],history_turns:['带入模型的最近问答轮数',0,20],history_chars:['上下文字符上限',1000,30000],max_images:['每题最多图片数',1,3]};
@@ -119,7 +119,7 @@ function connections(v){
   return `<section class="card settings-section"><details ${!cr.password_set?'open':''}><summary>首次使用 · 从连接到提问</summary>
   <ol><li>填入学校的中育 API、账号和密码，选择模型并保存密钥。首次保存会启动助手。</li>
   <li>等总览显示“运行正常”，在平板同步云笔记，打开 ${esc(c.control_subdir)}。</li>
-  <li>必须先新建一级会话文件夹，助手根目录不接收问题和指令。在里面新建笔记，用标题提问，或键入、手写问题后保存并同步。再次同步后在同一文件夹查看回复。键入问题且保留默认标题时，识别成功会自动改名。可以试问“画出 y=x² 和 y=2x，解释它们的变化趋势”。</li></ol></details></section>
+  <li>直接新建笔记，在第一页键入或手写问题，保存并同步。再次同步后，翻到笔记末尾查看回答。追问请新增一页，换话题请另建笔记。可以试问“画出 y=x² 和 y=2x，解释它们的变化趋势”。</li></ol></details></section>
   <form id="credentials-form" class="card settings-section"><h2>连接中育与模型</h2>${registration(v)}
   <p>${cr.bound?'历史已绑定学校和账号。密码或密钥留空即保留。':'首次成功连接后，历史将绑定此学校和账号。'}</p>
   <div class="form-grid">
@@ -134,7 +134,7 @@ function connections(v){
   <button type="button" data-action="models">获取模型列表</button>
   <select id="model-list" aria-label="选择模型 ID" hidden></select>
   <small>使用厂商的 API 密钥。获取列表不会切换模型，保存后才生效。</small></div>
-  <label class="toggle full"><input type="checkbox" name="page_vision" ${c.page_vision?'checked':''}>把页面发给视觉模型识别文字、手写和图片。纯文本模型请关闭。</label>
+  <label class="toggle full"><input type="checkbox" name="page_vision" ${c.page_vision?'checked':''}>页面识别 · 按笔记对话需要开启，并使用支持图片的模型。关闭后不会处理新页。</label>
   </div><div class="form-actions"><button class="primary" type="submit">${v.personal_sync?'保存并同步到我的中育账号':cr.password_set?'保存连接':'保存并启动'}</button></div>${personalSyncStatus(v.personal_sync)}</form>
   <section class="card settings-section"><h2>${v.tester?'永久测试版 · 开发功能已解锁':v.developer?'开发版':'分发版 · 高中知识点答疑'}</h2>
   <p>${v.developer?'可自定义提示词和次数。':'每天 10 次，北京时间零点重置。提示词固定。'} 问题与指令共用额度，超限静默跳过。</p>
@@ -158,7 +158,7 @@ async function extras(action){
 async function settingsView() {
   if(studentMode){location.assign('/');return '';}
   const v=await api('/api/config');state.config=v;const c=v.config,cr=v.credentials;
-  return connections(v)+`<form id="folder-name" class="card settings-section"><h2>平板助手文件夹</h2><label>文件夹名称<input name="name" required maxlength="64" value="${esc(v.folder_name_request||c.control_subdir)}"></label><p>${v.folder_name_request?'等待助手同步改名':'改名后，文件夹中的会话和笔记会保留。'}</p><button>保存文件夹名称</button></form><form id="settings-form"><section class="card settings-section"><h2>回答与配图</h2><div class="form-grid"><label class="toggle full"><input type="checkbox" name="auto_images" ${c.auto_images?'checked':''}>AI 自动搜图 · 向维基共享资源发送简短主题词，每条最多配 1 张</label><label class="toggle"><input type="checkbox" name="reply_images" ${c.reply_images?'checked':''}>允许加载指定网站的图片直链</label><label>可信图片域名（空格分隔）<input name="image_hosts" value="${esc(c.image_hosts)}"></label><label>思考强度<select name="thinking">${[['off','关闭'],['low','低'],['high','标准'],['max','最高']].map(([k,n])=>`<option value="${k}" ${c.thinking===k?'selected':''}>${n}</option>`).join('')}</select></label>${field('max_tokens',c.max_tokens)}${field('max_images',c.max_images)}<label class="toggle full"><input name="web_search" type="checkbox" ${c.web_search?'checked':''}>启用 /搜索（DeepSeek）</label><label class="full">回答风格与系统提示词（保存后对下一条问题生效）<textarea name="system_prompt" maxlength="12000" rows="4">${esc(c.system_prompt)}</textarea></label></div></section><section class="card settings-section"><h2>记忆与处理节奏</h2><p>上下文上限只影响发给模型的内容，不删除历史记录。</p><div class="form-grid">${['history_turns','history_chars','poll_interval_seconds','daily_use_limit','max_ai_requests_per_day'].map(k=>field(k,c[k])).join('')}</div><details class="details"><summary>高级配置：任务、笔记文件夹与渲染</summary><div class="form-grid">${['max_jobs_per_poll','max_attempts','request_timeout_seconds'].map(k=>field(k,c[k])).join('')}<label>时区<input name="timezone" required value="${esc(c.timezone)}"></label>${[['control_dir','提问文件夹 ID'],['work_dir','父文件夹 ID'],['font_regular','正文字体路径（留空自动选择）'],['font_bold','粗体字体路径'],['font_symbols','符号字体路径']].map(([k,n])=>`<label>${n}<input name="${k}" value="${esc(c[k])}"></label>`).join('')}<label class="toggle"><input type="checkbox" name="create_folder" ${c.create_folder?'checked':''}>找不到文件夹时自动创建</label><label class="toggle"><input type="checkbox" name="ignore_existing_on_first_run" ${c.ignore_existing_on_first_run?'checked':''}>首次连接跳过旧笔记</label></div><p class="section-help">绑定目录改名请使用上面的文件夹名称设置。首次扫描选项不改变已登记任务。</p></details><div class="form-actions"><button class="primary" type="submit">保存助手设置</button></div></section></form>
+  return connections(v)+`<form id="folder-name" class="card settings-section"><h2>平板助手文件夹</h2><label>文件夹名称<input name="name" required maxlength="64" value="${esc(v.folder_name_request||c.control_subdir)}"></label><p>${v.folder_name_request?'等待助手同步改名':'改名后，文件夹中的会话和笔记会保留。'}</p><button>保存文件夹名称</button></form><form id="settings-form"><section class="card settings-section"><h2>回答与配图</h2><div class="form-grid"><label class="toggle full"><input type="checkbox" name="auto_images" ${c.auto_images?'checked':''}>AI 自动搜图 · 向维基共享资源发送简短主题词，每条最多配 1 张</label><label class="toggle"><input type="checkbox" name="reply_images" ${c.reply_images?'checked':''}>允许加载指定网站的图片直链</label><label>可信图片域名（空格分隔）<input name="image_hosts" value="${esc(c.image_hosts)}"></label><label>思考强度<select name="thinking">${[['off','关闭'],['low','低'],['high','标准'],['max','最高']].map(([k,n])=>`<option value="${k}" ${c.thinking===k?'selected':''}>${n}</option>`).join('')}</select></label>${field('max_tokens',c.max_tokens)}${field('max_images',c.max_images)}<label class="toggle full"><input name="web_search" type="checkbox" ${c.web_search?'checked':''}>键入问题自动联网搜索 · 先识别当前页，再向已选模型服务请求搜索。支持 DeepSeek、OpenAI、Gemini 和通义的兼容模型，可能产生额外费用。</label><label class="full">回答风格与系统提示词（保存后对下一条问题生效）<textarea name="system_prompt" maxlength="12000" rows="4">${esc(c.system_prompt)}</textarea></label></div></section><section class="card settings-section"><h2>记忆与处理节奏</h2><p>上下文上限只影响发给模型的内容，不删除历史记录。</p><div class="form-grid">${['history_turns','history_chars','poll_interval_seconds','daily_use_limit','max_ai_requests_per_day'].map(k=>field(k,c[k])).join('')}</div><details class="details"><summary>高级配置：任务、笔记文件夹与渲染</summary><div class="form-grid"><label class="toggle full"><input type="checkbox" name="notebook_mode" ${c.notebook_mode?'checked':''}>每本笔记独立对话，回复追加到末尾。关闭后沿用旧版文件夹会话，处理文件夹中的笔记标题。</label>${['max_jobs_per_poll','max_attempts','request_timeout_seconds'].map(k=>field(k,c[k])).join('')}<label>时区<input name="timezone" required value="${esc(c.timezone)}"></label>${[['control_dir','提问文件夹 ID'],['work_dir','父文件夹 ID'],['font_regular','正文字体路径（留空自动选择）'],['font_bold','粗体字体路径'],['font_symbols','符号字体路径']].map(([k,n])=>`<label>${n}<input name="${k}" value="${esc(c[k])}"></label>`).join('')}<label class="toggle"><input type="checkbox" name="create_folder" ${c.create_folder?'checked':''}>找不到文件夹时自动创建</label><label class="toggle"><input type="checkbox" name="ignore_existing_on_first_run" ${c.ignore_existing_on_first_run?'checked':''}>首次连接跳过已有页面</label></div><p class="section-help">绑定目录改名请使用上面的文件夹名称设置。首次扫描选项不改变已登记任务。</p></details><div class="form-actions"><button class="primary" type="submit">保存助手设置</button></div></section></form>
 <section class="card settings-section"><h2>后台访问</h2><p>管理员密码独立于中育账号和模型密钥。</p><button data-action="password">修改管理员密码</button></section>`;
 }
 async function filesView(){const [data,archives]=await Promise.all([api('/api/files'),api('/api/archives',{})]);return `<div class="stack">${archivePanel(archives,false)}<section class="card"><div class="card-header"><h2>用户端会话历史</h2><small>会话包 · Markdown · JSON</small></div><form id="import-pack" class="actions"><label>会话包或旧版 conversation.json<input required type="file" name="file" accept=".zip,.json"></label><button type="submit">仅导入用户端历史</button></form>${data.exports.length?`<div class="table-scroll"><table class="file-table"><thead><tr><th>会话文件</th><th>导出时间</th><th>大小</th><th>下载</th></tr></thead><tbody>${data.exports.map(f=>`<tr><td>${esc(f.name.slice(0,48))}${f.name.length>48?'…':''}</td><td>${date(f.modified)}</td><td>${bytes(f.bytes)}</td><td>${f.kind==="bundle"?`<a href="${prefix}/api/files/exports/${encodeURIComponent(f.name)}" download>下载会话包</a>`:`<a href="${prefix}/api/files/exports/${encodeURIComponent(f.name)}/conversation.md" download>Markdown ↗</a><a href="${prefix}/api/files/exports/${encodeURIComponent(f.name)}/conversation.json" download>JSON ↗</a>`}</td></tr>`).join('')}</tbody></table></div>`:empty('还没有导出文件','在「会话管理」中选择会话，点击导出。')}<p class="section-help">会话包保存问答和已缓存的配图。需要备份手写页、附件和原始排版时，请使用本页的完整备份。</p></section><section class="card"><div class="card-header"><h2>数据库备份</h2><small>7 份日备份 · 4 份周备份</small></div>${data.backups.length?`<div class="table-scroll"><table class="file-table"><thead><tr><th>备份文件</th><th>生成时间</th><th>大小</th><th>下载</th></tr></thead><tbody>${data.backups.map(f=>`<tr><td>${esc(f.name)}</td><td>${date(f.modified)}</td><td>${bytes(f.bytes)}</td><td><a href="${prefix}/api/files/backups/${encodeURIComponent(f.name)}" download>下载备份 ↗</a></td></tr>`).join('')}</tbody></table></div>`:empty('暂时没有备份','点击「立即备份」创建完整数据库快照。')}<p class="section-help">自动备份在服务运行时执行，手动备份不会自动删除。备份不包含外部账号配置文件。下载到其他设备，可避免备份与服务器一起丢失。</p></section></div>`;}
@@ -185,7 +185,7 @@ function archivePanel(archives,multi){
   <p role="status">${esc(archives.message)}</p>
   ${archives.files.map(name=>`<p class="actions"><a download href="${prefix}/api/files/archives/${encodeURIComponent(name)}">${esc(name)}</a><button data-action="${restoreAction}" data-title="${esc(name)}" ${archives.busy?'disabled':''}>${restoreLabel}</button></p>`).join('')}
   <form id="restore-hub" data-mode="${multi?'restore':'rebuild'}" class="actions"><label>${multi?'整机备份 ZIP':'完整备份 ZIP、会话 ZIP 或 conversation.json'}<input type="file" name="file" required accept="${multi?'.zip':'.zip,.json'}"></label><button ${archives.busy?'disabled':''}>${restoreLabel}</button></form>
-  ${multi?'':'<p class="section-help">完整备份按原名重建目录和原始笔记。普通会话包按问答文字重新排页。平板同步后可见，之后可在恢复的会话文件夹中新建问题。</p>'}</section>`;
+  ${multi?'':'<p class="section-help">完整备份按原名重建目录和原始笔记。普通会话包按问答文字重新排页。平板同步后可见，普通会话包恢复后可在对应笔记中新增一页追问。</p>'}</section>`;
 }
 async function hubUpdate(button){
   const initial=button.textContent;
@@ -241,7 +241,7 @@ async function load(view=state.view) {
       }else if(policy.quota!=null)fields.daily_use_limit.disabled=true;
       if(policy.prompt!=null)fields.system_prompt.disabled=true;
       if(!state.config.developer)for(const key of ['daily_use_limit','system_prompt','timezone'])fields[key].disabled=true;
-      if(state.config.config.provider!=='deepseek'){fields.thinking.disabled=true;fields.web_search.disabled=true;}
+      if(state.config.config.provider!=='deepseek')fields.thinking.disabled=true;
     }$('#page-actions').innerHTML=actions();}catch(e){if(seq===state.seq)$('#content').innerHTML=empty('暂时无法读取',e.message);toast(e.message,true);}
 }
 function personalSyncStatus(sync){
@@ -289,7 +289,7 @@ document.addEventListener('click',async e=>{
     else if(action==='delete-session'){
       openModal('删除会话 #'+id,`<form class="dialog-form" id="delete-session" data-id="${id}">
         <b>${esc(title)}</b><p>删除后台问答和记忆，取消待处理任务，无法在管理台撤销。已有备份和导出保留。</p>
-        <p>平板笔记保留，对应文件夹将停用。要继续提问，请新建文件夹。</p>
+        <p>平板笔记保留，助手停止处理这个会话。要继续提问，请另建笔记。</p>
         <div class="form-actions"><button type="button" data-action="close-modal" autofocus>取消</button>
         <button class="delete-session" type="submit">确认删除</button></div></form>`);
     }

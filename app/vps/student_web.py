@@ -81,6 +81,8 @@ def dashboard(app,folder,ctx,csrf,query):
     usage=account_usage.cached(folder)
     if usage:
         body+='<p>账号今日已用 %d / %d 次，全部设备共享，北京时间零点重置。</p>'%(usage["used"],usage["limit"])
+    if conf["notebook_mode"]:
+        body+='<p>在助手目录直接新建笔记，写好第一页后同步。回答会追加到笔记末尾，追问请新增一页。换话题时另建笔记。</p>'
     body+=model_form(folder,ctx,csrf,query)
     settings=hidden("revision",config_revision(conf))+field("检查间隔（秒）","poll",conf["poll_interval_seconds"],"number",'min="15" max="3600" required')
     if edition.developer(folder):
@@ -91,7 +93,7 @@ def dashboard(app,folder,ctx,csrf,query):
         settings+='<label>回答风格与系统提示词<textarea name="prompt" rows="5" maxlength="12000">'+esc(conf["system_prompt"])+'</textarea></label>'
     else:
         settings+='<p>每日使用上限：'+esc(conf["daily_use_limit"])+' 次</p>'
-    for name,label in (("reply_images","允许回复插图"),("auto_images","允许自动搜图"),("page_vision","识别笔记图片")):
+    for name,label in (("reply_images","允许回复插图"),("auto_images","允许自动搜图"),("page_vision","识别笔记页面（按笔记对话需要视觉模型）"),("web_search","键入问题自动联网搜索（支持的模型可能另计费）")):
         settings+='<label class="check"><input type="checkbox" name="'+name+'" value="1"'+(' checked' if conf[name] else '')+'>'+label+'</label>'
     settings+='<p>管理员可查看模型、密钥配置状态、最近一次调用状态和预设提示词。</p>'
     settings+='<label class="check"><input type="checkbox" name="share_custom_prompt" value="1"'+(' checked' if conf['share_custom_prompt'] else '')+'>将自定义提示词同步到我的中育账号（新账号默认开启，其他登录设备和管理员可查看全文）</label>'
@@ -132,7 +134,7 @@ def records(target,path,query,csrf):
         common=hidden("id",sid)
         body=form("session",csrf,common+hidden("action","rename")+field("会话名称","title",title,extra='maxlength="80" required'),"保存名称")
         body+=form("session",csrf,common+hidden("action","clear"),"清空此会话的模型记忆")
-        body+=form("session",csrf,common+hidden("action","delete")+'<label class="check"><input type="checkbox" name="confirm" value="1" required>确认删除本机会话记录并停用对应提问文件夹。平板保留原笔记。</label>',"删除会话")
+        body+=form("session",csrf,common+hidden("action","delete")+'<label class="check"><input type="checkbox" name="confirm" value="1" required>确认删除本机会话记录并停用对应会话。平板保留原笔记。</label>',"删除会话")
         return page(title,back+body)
     if path=="/me/exchange":
         with target.store() as store:
@@ -258,7 +260,7 @@ def serve(app,env,start):
                     headers.extend(extra)
                 elif path=="/me/settings":
                     changes=dict(poll_interval_seconds=int(data["poll"]),share_custom_prompt=data.get("share_custom_prompt")=="1")
-                    changes.update({k:data.get(k)=="1" for k in ("reply_images","auto_images","page_vision")})
+                    changes.update({k:data.get(k)=="1" for k in ("reply_images","auto_images","page_vision","web_search")})
                     if "limit" in data:changes["daily_use_limit"]=int(data["limit"])
                     if "prompt" in data:changes["system_prompt"]=data["prompt"]
                     update_config(folder,changes,data["revision"])
