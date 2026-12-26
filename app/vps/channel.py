@@ -9,7 +9,7 @@ import zy_client
 import zy_upload
 
 
-REPLY_PREFIXES = ("AI回复", "【电脑】")
+REPLY_PREFIXES = ("AI回复", "【电脑】", "【系统通知】", "【管理员通知】", "【版本更新】")
 
 
 class PageSnapshot(NamedTuple):
@@ -84,6 +84,54 @@ class Channel:
         zy_upload._write_index(self.cli, payload)
         zy_upload._check_index(self.children(parent), payload)
         return candidate
+
+    def new_subfolder(self, parent, name):
+        if not parent or parent == "0":
+            raise ValueError("invalid_subfolder_parent")
+        fid = zy_upload.create_folder(self.cli, name, parent)
+        rows = [r for r in active_folders(self.children(parent),parent)
+                if r["fileId"] == fid and r.get("fileName") == name]
+        if len(rows)!=1:
+            raise ValueError("folder_create_unconfirmed")
+        if str(rows[0].get("version")) == "0":
+            self._update_folder(rows[0],parent)
+            rows = [r for r in active_folders(self.children(parent),parent)
+                    if r["fileId"] == fid and r.get("fileName") == name]
+        if len(rows)!=1 or int(rows[0]["version"])<1:
+            raise ValueError("folder_not_synced")
+        return fid
+
+    def move_child_folder(self, parent, source, destination, name):
+        """Only move a live direct child into a sibling. Never insert missing rows."""
+        if len({parent,source,destination}) != 3 or any(
+                not f or f == "0" for f in (parent,source,destination)):
+            raise ValueError("invalid_folder_move")
+        siblings = active_folders(self.children(parent), parent)
+        matches = [r for r in siblings if r["fileId"] == source and r.get("fileName") == name]
+        targets = [r for r in siblings if r["fileId"] == destination and r.get("fileName") == "旧版对话"]
+        if len(matches) != 1 or len(targets) != 1:
+            raise ValueError("folder_changed")
+        row = matches[0]
+        if any(r.get("fileName")==name for r in self.children(destination)):
+            raise ValueError("archive_name_conflict")
+        self._update_folder(row,destination)
+        new = [r for r in active_folders(self.children(destination),destination) if r["fileId"] == source]
+        if (len(new)!=1 or new[0].get("fileName")!=name or new[0].get("fileUrl")!=row["fileUrl"]
+                or int(new[0]["version"]) <= int(row["version"])
+                or any(r.get("fileId")==source for r in self.children(parent))):
+            raise ValueError("move_not_confirmed")
+
+    def _update_folder(self,row,destination):
+        required = {"fileId","fileName","fileUrl","parentId","type","version","shared",
+                    "isRecycleBin","expirationTimeStamp"}
+        if not required.issubset(row) or row["shared"] not in (False,0) or row["isRecycleBin"] not in (False,0):
+            raise ValueError("folder_data_incomplete")
+        payload = {k:v for k,v in row.items() if k not in ("noteList","createTime","updateTime")}
+        payload["parentId"] = destination
+        status, raw = zy_upload._post_raw(self.cli, "/CloudNotes/api/Notes/Update",
+                                          self.cli.enc(json.dumps(payload,ensure_ascii=False)))
+        if status != 200 or str(json.loads(raw).get("code")) != "0":
+            raise ValueError("move_rejected")
 
     def rename_question(self, folder, note, title):
         payload = dict(fileId=note["fileId"], parentId=folder, type="12",

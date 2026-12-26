@@ -55,6 +55,10 @@ class Renderer:
         if any(c in str(text) for c in "*_#$|~[\\>`-\n"):
             from .rich import layout
             return layout(self, str(text))
+        return self.paginate_plain(text)
+
+    def paginate_plain(self, text):
+        """Literal text only. Never follow links or evaluate rich markup in notices."""
         lines = []
         for paragraph in str(text).replace("\r\n", "\n").replace("\r", "\n").expandtabs(4).split("\n"):
             buf, width = "", 0

@@ -8,7 +8,7 @@ from pathlib import Path
 import tempfile
 import time
 from .clock import ZoneInfo
-from . import account_usage, notebooks, page_text
+from . import account_usage, notebooks, page_text, notices, legacy_folders
 
 from .titles import folder_placeholder, placeholder, topic, reconcile
 from .channel import Channel, active_folders, is_question
@@ -448,14 +448,26 @@ class Worker:
             self.config = update_config(self.data_dir, {"control_dir": folder}, config_revision(self.config))
             LOG.info("folder_binding_updated")
         items = sorted(channel.children(folder),key=lambda n:str(n.get("createTime") or ""))
+        try:
+            notices.deliver(self.data_dir,credentials,self.store,channel,renderer,folder,items)
+        except Exception as exc:
+            LOG.warning("notice_deferred code=%s",error_code(exc))
         if self.config["notebook_mode"]:
-            return notebooks.cycle(self, channel, renderer, folder, items)
+            result = notebooks.cycle(self, channel, renderer, folder, items)
+            if result and not self.stop.is_set():
+                try:
+                    legacy_folders.advance(self.store,channel,folder,items,self.stop)
+                except Exception as exc:
+                    self.store.set_meta("legacy-group:"+folder,"review")
+                    LOG.warning("legacy_group_paused code=%s",error_code(exc))
+            return result
         # Retire the legacy inbox without deleting any cloud notes or exchanges.
         with self.store.db as db:
             db.execute("""UPDATE jobs SET status='ignored',error='root_disabled'
                           WHERE folder=? AND status IN ('pending','ready')""", (folder,))
         children = {str(n["fileId"]): str(n.get("fileName") or "新对话") for n in items
                     if str(n.get("type")) == "0" and n.get("fileId") and str(n["fileId"]) not in ("0", folder)
+                    and not legacy_folders.reserved(self.store,n)
                     and not self.store.meta("disabled:"+str(n["fileId"]))
                     and not self.store.meta("rebuild-unbound:"+str(n["fileId"]))
                     and not any(n.get(k) for k in ("isRecycleBin","isDeleted","wasDeleted","shared"))}

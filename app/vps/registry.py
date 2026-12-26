@@ -197,7 +197,12 @@ def sync(data, classroom=False):
     if len(raw)>65536:
         payload["runtime"].update(prompt=None, source="private")
         raw = json.dumps(payload, ensure_ascii=False).encode()
+    ack=read(data,"notice-receipt.json")
+    inbox="v1"
+    if isinstance(ack,dict) and ack.get("account")==reg["account"] and re.fullmatch("[0-9a-f]{32}",str(ack.get("id",""))):
+        inbox+=":"+ack["id"]
     request=Request(URL,raw,headers={"Content-Type":"application/json",
+                     "X-ZY-Notices":inbox if s.get("enabled",True) and s["phase"]!="paused" else "",
                      "User-Agent":"ZhongYuNoteAI/"+VERSION,"X-ZY-Device":reg["secret"],
                      "X-ZY-Client-Type":client_type(classroom)})
     with build_opener(NoRedirect()).open(request,timeout=12) as res:
@@ -207,6 +212,8 @@ def sync(data, classroom=False):
     if read(data,"device.json").get("secret")!=reg["secret"]:
         return
     atomic_json(Path(data)/"device-lease.json",lease)
+    if lease.get("notice") and (old or {}).get("notice")!=lease["notice"]:
+        (Path(data)/"wake.request").touch()
     if not old or old.get("revision")!=lease.get("revision") or old["dev"]!=lease["dev"]:
         (Path(data)/"wake.request").touch()
         return True
