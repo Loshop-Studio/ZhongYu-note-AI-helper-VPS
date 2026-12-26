@@ -7,10 +7,14 @@ from .notices import FOLDER
 ARCHIVE = "旧版对话"
 
 
+def archived(store, folder):
+    return bool(store.meta("legacy-silent:"+folder) or store.meta("legacy-archive:"+folder))
+
+
 def reserved(store, row):
     fid = str(row.get("fileId") or "")
     return (row.get("fileName") in (ARCHIVE,FOLDER) or store.meta("notice-folder:"+fid)
-            or store.meta("legacy-archive:"+fid))
+            or archived(store,fid))
 
 
 def evidence(store, folder):
@@ -89,6 +93,8 @@ def advance(store, channel, parent, items, stop, batch=2):
                     store.set_meta("legacy-archive:"+destination,"1")
                     store.set_meta(key,json.dumps(state))
                 channel.move_child_folder(parent,folder,destination,name)
+                # Folder identity survives renames and moves back into the live inbox.
+                store.set_meta("legacy-silent:"+folder,"1")
                 if inventory(channel.children(folder)) != inventory(rows):
                     raise ValueError("contents_changed")
                 logging.info("legacy_folder_grouped remaining=%s",len(pending)-1)

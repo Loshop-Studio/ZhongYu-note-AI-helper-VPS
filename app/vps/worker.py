@@ -180,6 +180,8 @@ class Worker:
             self.store.silence_excess_pending(self.day(),folder,self.config["daily_use_limit"])
 
     def prepare(self, job, channel, renderer, source=None):
+        if source is None and legacy_folders.archived(self.store,job["folder"]):
+            return
         # Read settings for each question, including changes saved during a batch.
         self.config = load_config(self.data_dir)
         apply_timezone(self.config)
@@ -330,6 +332,8 @@ class Worker:
             LOG.warning("model_status_not_saved")
 
     def deliver(self, channel, folder, renderer, *, available=None, only_job=None):
+        if not folder.startswith("note:") and legacy_folders.archived(self.store,folder):
+            return False
         rows = self.store.outbox(folder)
         for row in rows:
             if only_job and only_job != row["job_id"]:
@@ -444,6 +448,8 @@ class Worker:
         self.store.bind_account(credentials)
         self.apply_folder_name(channel, self.config["control_dir"])
         folder = channel.resolve(self.config)
+        if legacy_folders.archived(self.store,folder):
+            return True
         if self.config["control_dir"] != folder:
             self.config = update_config(self.data_dir, {"control_dir": folder}, config_revision(self.config))
             LOG.info("folder_binding_updated")

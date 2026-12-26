@@ -86,6 +86,24 @@ class LegacyGroupingTests(Base):
             legacy_folders.advance(self.store,channel,"root",[self.row,dict(self.row,fileId="unrelated")],threading.Event())
         channel.move_child_folder.assert_called_once_with("root","f","archive","旧对话")
         self.assertEqual(self.store.meta("legacy-group:root"),"done")
+        self.assertTrue(legacy_folders.archived(self.store,"f"))
+
+    def test_archived_folder_stays_silent_after_rename_move_and_mode_switch(self):
+        self.store.set_meta("legacy-silent:f","1")
+        self.channel.children=Mock(return_value=[dict(self.row,fileName="移回的旧会话")])
+        for mode in (True,False):
+            atomic_json(self.data/"ai_config.json",dict(self.config,notebook_mode=mode))
+            self.assertTrue(self.worker().cycle())
+        self.assertEqual([c.args[0] for c in self.channel.children.call_args_list],["root","root"])
+        worker=self.worker()
+        worker.prepare({"folder":"f"},self.channel,None)
+        with patch.object(self.store,"outbox") as outbox:
+            self.assertFalse(worker.deliver(self.channel,"f",None))
+            outbox.assert_not_called()
+        self.provider.answer.assert_not_called()
+        self.assertEqual(self.channel.uploads,[])
+        self.assertEqual(self.store.db.execute("SELECT COUNT(*) FROM daily_uses").fetchone()[0],0)
+        self.assertEqual(self.store.db.execute("SELECT COUNT(*) FROM exchanges").fetchone()[0],1)
 
     def test_mixed_shared_and_pending_are_excluded(self):
         safe=lambda rows:legacy_folders.safe_contents(self.store,"f",rows)
