@@ -20,6 +20,40 @@ def page(fid, idx, name):
 real_editable_page = zy_upload.editable_page
 
 
+def field(number, value):
+    size = len(value)
+    prefix = bytearray([number*8 + 2])
+    while size >= 128:
+        prefix.append((size & 127) | 128)
+        size >>= 7
+    return bytes(prefix) + bytes([size]) + value
+
+
+def snapshot(*texts):
+    # Include the non-text header, coordinates and a varint field seen on the tablet.
+    return field(1, b"ignore") + field(2, field(1, b"old") + b"".join(
+        field(5, b"\x10\x01" + field(9, b"format") + field(10, t.encode())) for t in texts))
+
+
+class PageText(unittest.TestCase):
+    def test_structured_text_only(self):
+        from vps.page_text import snapshot_text
+        self.assertEqual(snapshot_text(snapshot("光学", "为什么" * 30)), "光学\n" + "为什么" * 30)
+        self.assertFalse(snapshot_text(field(2, field(5, field(6, "图片文字".encode())))))
+        for invalid in (b"\x80", b"\x12\xff", snapshot("abc")[:-1], b"\x00"):
+            with self.assertRaises(ValueError):
+                snapshot_text(invalid)
+
+    def test_invalid_snapshot_falls_back(self):
+        from vps.page_text import current_text
+        row = dict(resourceType=1, id="current/snapshot.bin", md5="a"*32,
+                   ossImageUrl="https://example.invalid/snapshot.bin")
+        with patch("vps.notebook_archive.read_blob", side_effect=TimeoutError):
+            self.assertEqual(current_text([row]), "")
+        with patch("vps.notebook_archive.read_blob", return_value=b"\xff"):
+            self.assertEqual(current_text([row]), "")
+
+
 class NativeNotebook(Base):
     def setUp(self):
         super().setUp()
@@ -57,6 +91,46 @@ class NativeNotebook(Base):
         note = self.notes[payload["fileId"]]
         self.assertEqual(payload["fileUrl"], "old")
         note.update(payload,version=note["version"]+1)
+
+    def test_search_reads_only_current_page_and_never_replays_old_question(self):
+        self.book()
+        first = "请联网搜索最近一次日食发生的时间，并解释日食的形成原理"
+        second = "月食发生时太阳地球月球的相对位置是什么？"
+        def text_resource(preview):
+            name = preview["pageName"]
+            return dict(preview, id=name+"/snapshot.bin",resourceType=1,
+                        ossImageUrl=preview["ossImageUrl"]+".snapshot",md5="a"*32)
+        self.rows["a"].append(text_resource(self.rows["a"][0]))
+        provider = DeepSeek("fake", self.config, lambda:True)
+        results = {"results":[{"url":"https://example.invalid/s","title":"天文学","summary":"资料"}]}
+        provider.request = Mock(side_effect=[
+            results,response("提问标题：日食原理\n页内提问：简略转写\n第一轮回复"),
+            results,response("页内提问：日食原理\n第二轮回复")])
+        self.provider = provider
+        with patch("vps.notebook_archive.read_blob",side_effect=[snapshot(first),snapshot(second)]) as read, \
+             patch.object(provider,"typed_query",side_effect=AssertionError("do not classify a native text box")):
+            self.assertTrue(self.worker().cycle())
+            self.restart()
+            self.rows["a"][0]["md5"]="edited-on-tablet"
+            self.assertTrue(self.worker().cycle())
+            self.assertEqual(provider.request.call_count,2)
+            new = page("a",2,"followup")
+            self.rows["a"].extend([new,text_resource(new)])
+            self.assertTrue(self.worker().cycle())
+            self.assertTrue(self.worker().cycle())
+            self.assertEqual(read.call_count,2)
+            self.assertEqual(read.call_args.args[0],new["ossImageUrl"]+".snapshot")
+        calls=provider.request.call_args_list
+        self.assertEqual(len(calls),4)
+        self.assertEqual([c.args[1]["query"] for c in calls if c.args[0]=="/v1/tools/search"],[first,second])
+        current=calls[-1].args[1]["messages"][-1]["content"]
+        self.assertEqual([p["image_url"]["url"] for p in current if p["type"]=="image_url"],[new["ossImageUrl"]])
+        self.assertIn(second,current[0]["text"])
+        self.assertNotIn(first,current[0]["text"])
+        self.assertEqual(provider.last_metadata["page_question"],second)
+        self.assertEqual(provider.last_metadata["search_status"],"sources")
+        self.assertEqual(self.store.counts(),{"done":2})
+        self.assertEqual(self.store.db.execute("SELECT count(*) FROM daily_uses").fetchone()[0],2)
 
     def test_multipage_conversation_restart_and_isolation(self):
         self.book()
@@ -263,6 +337,12 @@ class TypedSearch(unittest.TestCase):
         self.assertTrue(all(c.args[0].endswith("completions") for c in self.p.request.call_args_list))
         self.ask([response("回答")],web_search=False)
         self.p.request.assert_called_once()
+
+    def test_fallback_accepts_explicit_request_or_formatted_transcript(self):
+        for value in ("请联网搜索月食", "**键入：**月食", "「键入：」月食", "页内提问：月食"):
+            self.ask([response(value), {"results":[]}, response("回答")])
+            self.assertEqual(self.p.request.call_args_list[1].args[0],"/v1/tools/search")
+            self.assertEqual(self.p.last_metadata["search_status"], "empty")
 
     def test_failed_search_is_disclosed(self):
         text=self.ask([response("键入：天气"),ProviderError("network_error"),response("回答")])

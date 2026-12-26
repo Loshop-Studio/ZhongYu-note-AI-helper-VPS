@@ -44,15 +44,15 @@ def index(rows):
             for r in rows if live(r)}
 
 
-def read_blob(url, expected):
+def read_blob(url, expected, *, limit=MAX_OBJECT, timeout=45):
     parsed=urlsplit(url)
     if (parsed.scheme not in ("http","https") or not parsed.hostname or not parsed.hostname.endswith(".aliyuncs.com")
             or parsed.port not in (None,443,80) or parsed.username or parsed.password):
         raise ValueError("资源地址不在中育 OSS 范围")
     request=Request(parsed._replace(scheme="https",netloc=parsed.hostname).geturl(),headers={"User-Agent":"ZhongYuNoteAI/2.6"})
-    with build_opener(NoRedirect()).open(request,timeout=45) as response:
-        blob=response.read(MAX_OBJECT+1)
-    if len(blob)>MAX_OBJECT or hashlib.md5(blob).hexdigest()!=expected.lower():raise ValueError("资源过大或云端 MD5 不匹配")
+    with build_opener(NoRedirect()).open(request,timeout=timeout) as response:
+        blob=response.read(limit+1)
+    if len(blob)>limit or hashlib.md5(blob).hexdigest()!=expected.lower():raise ValueError("资源过大或云端 MD5 不匹配")
     return blob
 
 

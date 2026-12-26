@@ -8,7 +8,7 @@ from pathlib import Path
 import tempfile
 import time
 from .clock import ZoneInfo
-from . import account_usage, notebooks
+from . import account_usage, notebooks, page_text
 
 from .titles import folder_placeholder, placeholder, topic, reconcile
 from .channel import Channel, active_folders, is_question
@@ -214,7 +214,8 @@ class Worker:
             child = self.store.meta("session:" + job["folder"])
             if source:
                 # A notebook title is never a command or a question.
-                question = "请只回答这张新页面上的提问，结合本笔记之前的对话。"
+                question = ("本轮只回答当前新增页面中的问题。历史对话仅用于理解本页的指代和追问，"
+                            "不要重复解答旧题，不要把笔记标题或历史回复当作新问题。")
                 answer = None
             elif child and question.replace("／", "/", 1).split()[0] in ("/切换会话","/新对话"):
                 answer = f"当前文件夹对应独立会话 {child}。请回到助手目录，新建同级文件夹开启新对话。"
@@ -232,9 +233,14 @@ class Worker:
                     query = parts[1] if search else question
                     job = self.store.begin_exchange(job, self.day(), self.config['model'])
                     urls, stamp, inserted = [], None, False
+                    page_input = {}
                     if source:
-                        urls, stamp = source
+                        urls, stamp, page_rows = source
                         search = "typed" if self.config["web_search"] else False
+                        if search and self.config["provider"] in ("deepseek", "openai", "gemini", "qwen"):
+                            text = page_text.current_text(page_rows)
+                            if text:
+                                page_input["page_text"] = text
                     elif self.config["page_vision"]:
                         urls, stamp, inserted = snapshot or channel.page_snapshot(job["note_id"],self.config["max_images"])
                     input_title=job["question"]
@@ -260,7 +266,7 @@ class Worker:
                     elif naming:
                         query += "\n请先单独写一行“主题：”加简短的知识点名称，再换行回答。"
                     try:
-                        answer = provider.answer(query, urls, history, search=search)
+                        answer = provider.answer(query, urls, history, search=search, **page_input)
                     except ProviderError as exc:
                         self.record_model_call(exc.code)
                         raise
@@ -268,6 +274,9 @@ class Worker:
                     info = getattr(provider, 'last_metadata', {})
                     metadata = dict(info) if isinstance(info, dict) else {}
                     if source:
+                        LOG.info("page_search job=%s input=%s status=%s sources=%d", job["id"][:12],
+                                 "snapshot" if page_input else "vision",
+                                 metadata.get("search_status","unknown"),len(metadata.get("sources") or []))
                         label = ""
                         transcript = str(metadata.get("page_question") or "").strip()
                         if generic:

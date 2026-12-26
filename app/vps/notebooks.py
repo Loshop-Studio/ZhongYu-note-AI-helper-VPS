@@ -173,7 +173,7 @@ def discover(store, note, grouped, baseline):
                 db.execute("UPDATE jobs SET status='ignored',error='already_answered' WHERE id=?", (jid,))
             else:
                 db.execute("UPDATE page_jobs SET stamp=? WHERE job_id=? AND stamp<>?", (stamp,jid,stamp))
-            sources[jid] = (urls, stamp)
+            sources[jid] = (urls, stamp, rows)
         if grouped and baseline:
             db.execute("DELETE FROM meta WHERE key IN (?,?)", ("baseline:" + key, "restored-note:" + fid))
     return sources
