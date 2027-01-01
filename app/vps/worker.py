@@ -23,7 +23,7 @@ HELP = """中育云笔记 AI 助手
 
 默认在助手目录直接新建笔记，在新页提问，回答会追加到笔记末尾。
 分发版每日 10 次，开发版可设置（含指令），超额消息静默跳过，零点恢复额度。
-视觉模型可识别同步页面上的手写和文字。新建笔记开启独立对话。以下标题指令仅用于旧版文件夹模式。
+把指令写在新笔记的名称里，正文可留空。结果追加到本笔记。再次查询请另建笔记。
 
 /搜索 问题：搜索网页后整理回答，并列出来源
 /会话列表：列出会话，后接页码可翻页
@@ -111,7 +111,7 @@ class Worker:
                     rows = self.store.sessions(page)
                     return (f'会话列表 · 第 {page} 页（每页最多 10 条）\n' + '\n'.join(
                         f"{r['id']} · {r['title']} · {r['turns']} 轮" for r in rows)
-                        + '\n回到对应文件夹继续对话。/会话列表 页码 翻页。') if rows else '本页没有会话。'
+                        + '\n回到对应笔记继续对话。/会话列表 页码 翻页。') if rows else '本页没有会话。'
                 if fields[0] in ('/历史', '/历史翻页'):
                     page = 1
                     if fields[0] == '/历史翻页':
@@ -129,7 +129,7 @@ class Worker:
                     row = self.store.get_exchange(self.positive_id(argument))
                     return (f"记录 {row['id']} · 会话 {row['session_id']} · {row['day']}\n"
                             f"提问：\n{row['question']}\n\n回答：\n{row['answer'] or '尚未生成'}")
-                number = self.positive_id(argument) if argument else self.store.active_session()['id']
+                number = self.positive_id(argument) if argument else int(session or self.store.active_session()['id'])
                 target = self.store.export_session(number, self.data_dir, job_id)
                 return (f'会话 {number} 已导出为 conversation.md 和 conversation.json。\n'
                         f'请从服务器文件管理器下载：\n{target}\n云笔记中返回此说明，不自动上传文件。')
@@ -187,10 +187,13 @@ class Worker:
         apply_timezone(self.config)
         if not self.config["worker_enabled"]:
             return
-        if source and (not self.config["page_vision"] or not self.config["notebook_mode"]):
+        title_command = source is notebooks.TITLE_COMMAND
+        if source and (not self.config["notebook_mode"] or (not title_command and not self.config["page_vision"])):
             return
+        if title_command:
+            source = None
         snapshot=None
-        if source is None and self.config["page_vision"] and not job["attempts"]:
+        if source is None and not title_command and self.config["page_vision"] and not job["attempts"]:
             prev=self.store.db.execute("""SELECT e.question,e.metadata FROM exchanges e
                 JOIN jobs j ON j.id=e.job_id WHERE j.folder=? AND j.note_id=? AND e.outcome='success'
                 ORDER BY e.id DESC LIMIT 1""",(job["folder"],job["note_id"])).fetchone()
@@ -215,12 +218,13 @@ class Worker:
             question = job["question"].strip() or "请识别笔记中的问题并讲解相关知识点。"
             child = self.store.meta("session:" + job["folder"])
             if source:
-                # A notebook title is never a command or a question.
+                # Page text and images never enter the command parser.
                 question = ("本轮只回答当前新增页面中的问题。历史对话仅用于理解本页的指代和追问，"
                             "不要重复解答旧题，不要把笔记标题或历史回复当作新问题。")
                 answer = None
             elif child and question.replace("／", "/", 1).split()[0] in ("/切换会话","/新对话"):
-                answer = f"当前文件夹对应独立会话 {child}。请回到助手目录，新建同级文件夹开启新对话。"
+                answer = (f"当前笔记对应独立会话 {child}。请在助手目录新建笔记开启新对话。" if title_command else
+                          f"当前文件夹对应独立会话 {child}。请回到助手目录，新建同级文件夹开启新对话。")
             else:
                 answer = self.command(question, job['id'], child)
             remember = answer is None
@@ -243,7 +247,7 @@ class Worker:
                             text = page_text.current_text(page_rows)
                             if text:
                                 page_input["page_text"] = text
-                    elif self.config["page_vision"]:
+                    elif not title_command and self.config["page_vision"]:
                         urls, stamp, inserted = snapshot or channel.page_snapshot(job["note_id"],self.config["max_images"])
                     input_title=job["question"]
                     self.store.exchange_images(job['id'], urls)
@@ -342,7 +346,7 @@ class Worker:
             if folder.startswith("note:"):
                 source = self.store.db.execute("SELECT * FROM page_jobs WHERE job_id=?",
                                                (row["job_id"],)).fetchone()
-                if available is not None and source["page_name"] not in available:
+                if available is not None and source["page_name"] and source["page_name"] not in available:
                     continue
             self.config = load_config(self.data_dir)
             apply_timezone(self.config)

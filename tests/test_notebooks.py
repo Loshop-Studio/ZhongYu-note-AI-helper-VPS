@@ -147,7 +147,7 @@ class NativeNotebook(Base):
         self.worker().cycle()
         self.provider.answer.assert_called_once()
         self.rows["a"].append(page("a",3,"second"))
-        self.book("b","/清空记忆")
+        self.book("b","另一门课")
         self.provider.last_metadata={"page_question":"问题二"}
         self.provider.answer.return_value="第三段"
         self.assertTrue(self.worker().cycle())
@@ -304,10 +304,92 @@ class NativeNotebook(Base):
         self.save.assert_not_called()
         self.provider.answer.assert_not_called()
 
-    def test_renaming_title_cannot_trigger_any_command(self):
+    def test_commands_preempt_pages_and_survive_restart(self):
+        self.book(title="/帮助")
+        self.rows["a"].append(page("a",1,"second"))
+        self.assertTrue(self.worker().cycle())
+        self.restart()
+        self.rows["a"].append(page("a",3,"third"))
+        self.assertTrue(self.worker().cycle())
+        self.save.assert_called_once()
+        self.assertEqual(self.save.call_args.args[1][0]["pageIndex"],2)
+        self.assertEqual(self.notes["a"]["fileName"],"/帮助")
+        self.assertEqual(self.store.db.execute("SELECT count(*) FROM daily_uses").fetchone()[0],1)
+        self.assertEqual(self.store.db.execute("SELECT count(*) FROM exchanges").fetchone()[0],0)
+        self.notes["a"]["fileName"]=" ／余额 "
+        self.save.side_effect=TimeoutError()
+        self.assertFalse(self.worker().cycle())
+        self.save.side_effect=self.register
+        self.restart()
+        self.assertTrue(self.worker().cycle())
+        self.provider.balance.assert_called_once()
+        self.provider.answer.assert_not_called()
+        self.assertEqual(self.store.db.execute("SELECT count(*) FROM daily_uses").fetchone()[0],2)
+
+    def test_empty_note_can_run_commands_without_page_recognition(self):
+        self.config.update(page_vision=False)
+        atomic_json(self.data/"ai_config.json", self.config)
+        self.book(title="/频率 3")
+        self.rows["a"]=[]
+        self.assertTrue(self.worker().cycle())
+        self.assertEqual(self.worker().config["poll_interval_seconds"],180)
+        self.assertEqual(self.rows["a"][0]["pageIndex"],0)
+        self.notes["a"]["fileName"]="/未知"
+        self.assertTrue(self.worker().cycle())
+        self.assertEqual(self.save.call_count,2)
+        self.provider.answer.assert_not_called()
+
+    def test_baseline_restores_and_upgrade_do_not_execute_old_commands(self):
+        self.config.update(ignore_existing_on_first_run=True)
+        atomic_json(self.data/"ai_config.json", self.config)
         self.book(title="/关闭搜索")
         self.worker().cycle()
+        self.book("b","/余额")
+        self.store.set_meta("restored-note:b","1")
+        self.book("c","/频率 3")
+        # Existing v2.9.0 session without a command receipt.
+        self.store.set_meta("session:note:c",self.store.db.execute(
+            "INSERT INTO sessions(title,created) VALUES ('/频率 3',1)").lastrowid)
+        self.assertTrue(self.worker().cycle())
         self.assertTrue(self.worker().config["web_search"])
+        self.save.assert_not_called()
+        self.provider.balance.assert_not_called()
+        self.provider.answer.assert_not_called()
+
+    def test_search_command_uses_title_argument_only(self):
+        self.book(title="/搜索 凸透镜 成像")
+        self.assertTrue(self.worker().cycle())
+        self.provider.answer.assert_called_once_with("凸透镜 成像",[],[],search=True)
+        self.save.assert_called_once()
+
+    def test_renamed_command_drops_stale_outbox_and_obeys_quota(self):
+        self.config.update(daily_use_limit=1)
+        atomic_json(self.data/"ai_config.json", self.config)
+        self.book(title="/帮助")
+        self.save.side_effect=TimeoutError()
+        self.assertFalse(self.worker().cycle())
+        self.save.side_effect=self.register
+        self.notes["a"]["fileName"]="/余额"
+        self.assertTrue(self.worker().cycle())
+        self.assertFalse(self.store.outbox("note:a"))
+        self.save.assert_called_once()
+        self.provider.balance.assert_not_called()
+        self.provider.answer.assert_not_called()
+
+    def test_body_cannot_execute_settings_and_rename_targets_own_session(self):
+        self.book(title="物理")
+        self.provider.last_metadata={"page_question":"/关闭搜索"}
+        self.assertTrue(self.worker().cycle())
+        self.assertTrue(self.worker().config["web_search"])
+        self.notes["a"]["fileName"]="/关闭搜索"
+        self.assertTrue(self.worker().cycle())
+        self.assertFalse(self.worker().config["web_search"])
+        self.notes["a"]["fileName"]="/清空记忆"
+        self.book("b","/状态")
+        self.assertTrue(self.worker().cycle())
+        self.assertTrue(self.worker().cycle())
+        self.assertEqual(self.store.session(int(self.store.meta("session:note:a")))["context_epoch"],1)
+        self.assertEqual(self.store.session(int(self.store.meta("session:note:b")))["context_epoch"],0)
         self.provider.answer.assert_called_once()
 
 

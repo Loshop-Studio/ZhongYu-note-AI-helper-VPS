@@ -11,6 +11,14 @@ from .channel import is_question, Channel
 from .titles import placeholder
 
 LOG = logging.getLogger("zhongyu.ai")
+TITLE_COMMAND = object()
+
+
+def command_title(name):
+    name = name.strip()
+    return "/" + name[1:] if name.startswith(("/", "／")) else ""
+
+
 REPLY = re.compile(r"zy-ai-([0-9a-f]{32})-(\d+)$")
 
 
@@ -80,15 +88,19 @@ def append(channel, parent, fid, paths, job, source, store):
     base = f"/storage/emulated/0/Android/data/com.friday.cloudsnote/userNote/{uid}/note/{fid}/"
     markers = [marker(job, i) for i in range(len(paths))]
     targets = {base + key for key in markers}
-    if not grouped or source["page_name"] not in grouped:
+    # An empty page_name denotes a title command, independent of any page or preview.
+    if not source["page_name"]:
+        if digest(command_title(expected["fileName"])) != source["stamp"]:
+            raise QuestionChanged()
+    elif source["page_name"] not in grouped:
         raise ValueError("missing_question_page")
     existing = targets.intersection(grouped)
     if not existing:
-        if page_stamp(grouped[source["page_name"]]) != source["stamp"]:
+        if source["page_name"] and page_stamp(grouped[source["page_name"]]) != source["stamp"]:
             raise QuestionChanged()
         if any(r.get("pageName") in targets for r in before):
             raise ValueError("deleted_reply_page")
-        start = 1 + max(int(rows[0]["pageIndex"]) for rows in grouped.values())
+        start = 1 + max((int(rows[0]["pageIndex"]) for rows in grouped.values()), default=-1)
         now = dt.datetime.now(dt.timezone(dt.timedelta(hours=8)))
         sts, _ = zy_upload.generate_sts_token(cli, uid, "note_v2", nonce=fid)
         endpoint = sts.get("endpoint") or "https://%s.%s.aliyuncs.com" % (
@@ -140,7 +152,9 @@ def append(channel, parent, fid, paths, job, source, store):
 def discover(store, note, grouped, baseline):
     fid = str(note["fileId"])
     key = "note:" + fid
-    title = str(note.get("fileName") or "新建笔记")[:80]
+    name = str(note.get("fileName") or "新建笔记")
+    title = name[:80]
+    command = command_title(name)
     replies = {match[1] for name in grouped
                for match in [REPLY.fullmatch(name.rsplit("/", 1)[-1])] if match}
     sources = {}
@@ -148,10 +162,32 @@ def discover(store, note, grouped, baseline):
         "SELECT id,status FROM jobs WHERE folder=?", (key,))}
     with store.db as db:
         sid = store.meta("session:" + key)
+        previous = store.session(int(sid))["title"] if sid and command else None
         if not sid:
             sid = db.execute("INSERT INTO sessions(title,created) VALUES (?,?)",
                              (title, time.time())).lastrowid
             db.execute("INSERT INTO meta VALUES (?,?)", ("session:" + key, str(sid)))
+        # Cancel superseded work before the outbox is drained. Never send a stale
+        # command result into a renamed notebook, or a page answer into a command.
+        if any(status in ("pending", "ready") for status in known.values()):
+            obsolete = db.execute("""SELECT j.id FROM jobs j JOIN page_jobs p ON p.job_id=j.id
+                                  WHERE j.folder=? AND j.status IN ('pending','ready')
+                                  AND ((p.page_name='' AND p.stamp<>?) OR (p.page_name<>'' AND ?))""",
+                                  (key, digest(command), bool(command))).fetchall()
+            for row in obsolete:
+                db.execute("DELETE FROM pages WHERE job_id=?", (row["id"],))
+                db.execute("UPDATE jobs SET status='ignored',error='title_changed' WHERE id=?", (row["id"],))
+                db.execute("UPDATE exchanges SET outcome='failed' WHERE job_id=? AND outcome='pending'", (row["id"],))
+        if command:
+            jid = digest(["note-command-v1", fid, command])
+            if jid not in known:
+                # Old clients may already have handled this title as a page question.
+                skip = baseline or previous == title or jid[:32] in replies
+                db.execute("""INSERT INTO jobs(id,folder,note_id,question,status,created)
+                              VALUES(?,?,?,?,?,?)""", (jid,key,fid,command,
+                              "ignored" if skip else "pending",time.time()))
+                db.execute("INSERT INTO page_jobs(job_id,page_name,stamp) VALUES (?,'',?)", (jid,digest(command)))
+            sources[jid] = TITLE_COMMAND
         for name, rows in grouped.items():
             if REPLY.fullmatch(name.rsplit("/",1)[-1]):
                 continue
@@ -167,14 +203,14 @@ def discover(store, note, grouped, baseline):
             if jid not in known:
                 db.execute("""INSERT INTO jobs(id,folder,note_id,question,status,created)
                               VALUES(?,?,?,?,?,?)""", (jid,key,fid,title,
-                              "ignored" if baseline or answered else "pending",time.time()))
+                              "ignored" if baseline or answered or command else "pending",time.time()))
                 db.execute("INSERT INTO page_jobs(job_id,page_name,stamp) VALUES (?,?,?)", (jid,name,stamp))
             elif answered:
                 db.execute("UPDATE jobs SET status='ignored',error='already_answered' WHERE id=?", (jid,))
             else:
                 db.execute("UPDATE page_jobs SET stamp=? WHERE job_id=? AND stamp<>?", (stamp,jid,stamp))
             sources[jid] = (urls, stamp, rows)
-        if grouped and baseline:
+        if (grouped or command) and baseline:
             db.execute("DELETE FROM meta WHERE key IN (?,?)", ("baseline:" + key, "restored-note:" + fid))
     return sources
 
@@ -204,7 +240,7 @@ def cycle(worker, channel, renderer, parent, items):
                                 or store.meta("restored-note:" + fid)))
             sessions[key] = (str(note.get("createTime") or ""), int(store.meta("session:" + key)))
             # A missing page can be a partial sync. Leave its job on disk until it reappears.
-            if not cfg["page_vision"] or not grouped:
+            if not command_title(note.get("fileName") or "") and (not cfg["page_vision"] or not grouped):
                 continue
             worker.silence_excess(key)
             if not worker.deliver(channel, key, renderer, available=grouped):
@@ -234,6 +270,15 @@ def cycle(worker, channel, renderer, parent, items):
         key = job["folder"]
         if key in blocked:
             continue
+        if source is TITLE_COMMAND:
+            try:
+                live, _ = live_note(channel, parent, job["note_id"])
+            except Exception as exc:
+                LOG.warning("command_check_failed code=%s", type(exc).__name__)
+                ok = False
+                continue
+            if command_title(live["fileName"]) != job["question"]:
+                continue
         worker.prepare(job, channel, renderer, source)
         if not worker.deliver(channel, key, renderer, only_job=job["id"]):
             ok = False
